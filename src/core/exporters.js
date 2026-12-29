@@ -1,5 +1,5 @@
 /**
- * Draftline Exporters
+ * Vektrym Exporters
  * Standards-compliant multi-format CAD export:
  *   - AutoCAD DXF (R2018 AC1032, R2000 AC1015, R12 AC1009)
  *   - Layered Vector SVG
@@ -7,7 +7,7 @@
  *   - 3D OBJ (extruded walls/solids)
  *   - 3D STL (binary/ASCII for 3D printing & CAD)
  *   - Quantity Takeoff CSV
- *   - Native Draftline JSON
+ *   - Native Vektrym JSON
  */
 
 import { getDocumentBBox, getEntityLength, getEntityArea, defaultExtrudeHeight, UNITS } from './cadModel.js';
@@ -447,7 +447,7 @@ function buildExtrudedMeshes(doc) {
 
 export function exportToOBJ(doc) {
   const meshes = buildExtrudedMeshes(doc);
-  const lines = ['# Draftline 3D Extruded CAD Export', `# Drawing: ${doc.title}`];
+  const lines = ['# Vektrym 3D Extruded CAD Export', `# Drawing: ${doc.title}`];
   let vOffset = 1;
 
   for (const m of meshes) {

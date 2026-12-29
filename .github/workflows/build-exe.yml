@@ -1,4 +1,4 @@
-name: Build Draftline Windows .exe
+name: Build Vektrym Windows .exe
 
 on:
   push:
@@ -24,13 +24,13 @@ jobs:
       - name: Install Electron & Builder
         run: npm install --no-save electron electron-builder
 
-      - name: Build Draftline .exe
+      - name: Build Vektrym .exe
         run: npm run build && npx electron-builder --win portable nsis --publish never
 
-      - name: Upload Draftline.exe artifact
+      - name: Upload Vektrym.exe artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Draftline-Windows-exe
+          name: Vektrym-Windows-exe
           path: |
             release/*.exe
             !release/*blockmap*

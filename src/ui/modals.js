@@ -1,5 +1,5 @@
 /**
- * Draftline Modals
+ * Vektrym Modals
  * - Export Hub (DXF R2018/R2000/R12, SVG, Vector PDF, 3D OBJ/STL, CSV, JSON + Live DXF Inspector)
  * - Sample AutoCAD PDF Gallery (Load or Download genuine multi-layer PDFs)
  * - Keyboard Shortcuts & Command Line Reference
@@ -82,7 +82,7 @@ export function openExportModal(doc, theme, toast, onBatchDxf) {
           ${ICONS.file}
         </button>
         <button class="export-card" data-exp="json">
-          <div><strong>Draftline .JSON</strong><span>Lossless editable project file</span></div>
+          <div><strong>Vektrym .JSON</strong><span>Lossless editable project file</span></div>
           ${ICONS.download}
         </button>
         <button class="export-card" data-exp="inspect">
@@ -126,8 +126,8 @@ export function openExportModal(doc, theme, toast, onBatchDxf) {
         downloadBlob(exportToCSV(doc), `${slug}_takeoff.csv`, 'text/csv');
         toast(`Exported ${slug}_takeoff.csv`, 'ok');
       } else if (kind === 'json') {
-        downloadBlob(JSON.stringify(doc, null, 2), `${slug}.draftline.json`, 'application/json');
-        toast(`Saved ${slug}.draftline.json`, 'ok');
+        downloadBlob(JSON.stringify(doc, null, 2), `${slug}.vektrym.json`, 'application/json');
+        toast(`Saved ${slug}.vektrym.json`, 'ok');
       } else if (kind === 'inspect') {
         const dxf = exportToDXF(doc, getVer());
         openDxfInspector(dxf, toast);

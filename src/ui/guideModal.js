@@ -1,5 +1,5 @@
 /**
- * Draftline Interactive Novice User Guide
+ * Vektrym Interactive Novice User Guide
  * Written in clear, friendly plain English for someone who has never used AutoCAD.
  * Includes interactive "Try It Now" buttons so users learn by doing.
  */
@@ -10,11 +10,11 @@ export function openUserGuideModal(actions = {}) {
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
   backdrop.innerHTML = `
-    <div class="modal guide-modal" role="dialog" aria-modal="true" aria-label="Draftline User Guide">
+    <div class="modal guide-modal" role="dialog" aria-modal="true" aria-label="Vektrym User Guide">
       <div class="modal-header">
         <div style="display:flex;align-items:center;gap:8px;">
           <span style="color:var(--accent);display:flex;">${ICONS.book}</span>
-          <h2>Draftline User Guide</h2>
+          <h2>Vektrym User Guide</h2>
           <span style="font-size:11px;color:var(--text-muted);font-weight:400;">Beginner Friendly</span>
         </div>
         <button class="btn-icon" data-close aria-label="Close">${ICONS.close}</button>
@@ -43,13 +43,13 @@ export function openUserGuideModal(actions = {}) {
   const sections = {
     start: `
       <h3>Convert your first PDF to CAD in 3 steps</h3>
-      <p class="guide-lead">Never used CAD before? No problem. Draftline removes the 200+ confusing menus of AutoCAD so you can go from a flat PDF to an editable engineering drawing in under a minute.</p>
+      <p class="guide-lead">Never used CAD before? No problem. Vektrym removes the 200+ confusing menus of AutoCAD so you can go from a flat PDF to an editable engineering drawing in under a minute.</p>
       <div class="guide-steps">
         <div class="guide-step">
           <span class="guide-num">1</span>
           <div>
             <strong>Drop in your PDF (or try the built-in 3-sheet set)</strong>
-            <p>Drag any AutoCAD-exported PDF directly onto the canvas, or click <strong>Open</strong> in the top bar. Draftline reads every line, curve, circle, text label, and original layer locally on your computer — nothing is uploaded to a server.</p>
+            <p>Drag any AutoCAD-exported PDF directly onto the canvas, or click <strong>Open</strong> in the top bar. Vektrym reads every line, curve, circle, text label, and original layer locally on your computer — nothing is uploaded to a server.</p>
           </div>
         </div>
         <div class="guide-step">
@@ -117,10 +117,10 @@ export function openUserGuideModal(actions = {}) {
     `,
 
     autocad: `
-      <h3>How Draftline compares to AutoCAD (2026 / 2027)</h3>
-      <p class="guide-lead">AutoCAD is the industry workhorse — but it costs ~$2,095/yr, requires a steep learning curve, and struggles with everyday PDF-to-CAD workflows. Here is where Draftline matches and goes beyond it:</p>
+      <h3>How Vektrym compares to AutoCAD (2026 / 2027)</h3>
+      <p class="guide-lead">AutoCAD is the industry workhorse — but it costs ~$2,095/yr, requires a steep learning curve, and struggles with everyday PDF-to-CAD workflows. Here is where Vektrym matches and goes beyond it:</p>
       <div class="guide-compare">
-        <div class="gc-head"><span>Capability</span><span>AutoCAD</span><span>Draftline</span></div>
+        <div class="gc-head"><span>Capability</span><span>AutoCAD</span><span>Vektrym</span></div>
         <div class="gc-row"><span><strong>Curve &amp; Circle Recovery</strong></span><span>Often splits PDF curves into tiny segments</span><span class="gc-win">Least-squares fits exact CIRCLE &amp; ARC entities</span></div>
         <div class="gc-row"><span><strong>Scanned / Raster PDFs</strong></span><span>Imports image only (no vector trace)</span><span class="gc-win">Automatic edge-tracing to editable vectors</span></div>
         <div class="gc-row"><span><strong>PDF vs CAD Accuracy Proof</strong></span><span>Manual visual eyeballing</span><span class="gc-win">Built-in Split-Curtain, Overlay &amp; Diff Map</span></div>
@@ -141,7 +141,7 @@ export function openUserGuideModal(actions = {}) {
       <div class="guide-faq">
         <div>
           <strong>What is a DXF file — and will it open in AutoCAD?</strong>
-          <p><code>.DXF</code> (Drawing Exchange Format) is Autodesk's universal open CAD format. Exported files from Draftline include real <code>HEADER</code>, <code>LAYER</code>, <code>LTYPE</code>, <code>LINE</code>, <code>LWPOLYLINE</code>, <code>CIRCLE</code>, <code>ARC</code>, and <code>TEXT</code> sections — compatible with AutoCAD R12 through 2027, LibreCAD, FreeCAD, Rhino, Revit, SolidWorks, and Fusion.</p>
+          <p><code>.DXF</code> (Drawing Exchange Format) is Autodesk's universal open CAD format. Exported files from Vektrym include real <code>HEADER</code>, <code>LAYER</code>, <code>LTYPE</code>, <code>LINE</code>, <code>LWPOLYLINE</code>, <code>CIRCLE</code>, <code>ARC</code>, and <code>TEXT</code> sections — compatible with AutoCAD R12 through 2027, LibreCAD, FreeCAD, Rhino, Revit, SolidWorks, and Fusion.</p>
         </div>
         <div>
           <strong>Why do my measurements look too small or too large after importing a PDF?</strong>
@@ -149,7 +149,7 @@ export function openUserGuideModal(actions = {}) {
         </div>
         <div>
           <strong>What happens if I drop a scanned paper blueprint PDF?</strong>
-          <p>When Draftline detects a PDF with images instead of vector lines, it automatically switches to <code>RASTER_TRACE</code> mode and traces the dark ink edges into editable CAD polylines. Then run <strong>Smart Optimize</strong> to straighten crooked lines and clean up tiny segments.</p>
+          <p>When Vektrym detects a PDF with images instead of vector lines, it automatically switches to <code>RASTER_TRACE</code> mode and traces the dark ink edges into editable CAD polylines. Then run <strong>Smart Optimize</strong> to straighten crooked lines and clean up tiny segments.</p>
         </div>
         <div>
           <strong>How do I save my work so I can continue later?</strong>

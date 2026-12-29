@@ -1,5 +1,5 @@
 /**
- * Draftline Core Geometry Engine
+ * Vektrym Core Geometry Engine
  * Exact 2D vector math, affine transforms, curve fitting, intersections, and topology helpers.
  */
 

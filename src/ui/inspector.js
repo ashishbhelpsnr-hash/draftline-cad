@@ -1,5 +1,5 @@
 /**
- * Draftline Right Collapsible Inspector Drawer
+ * Vektrym Right Collapsible Inspector Drawer
  * Tabs: Convert | Layers | Properties | Audit
  */
 

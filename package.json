@@ -1,7 +1,7 @@
 {
-  "name": "draftline",
+  "name": "vektrym",
   "version": "1.0.0",
-  "description": "Draftline — PDF to CAD Precision Studio",
+  "description": "Vektrym — PDF to CAD Precision Studio",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
@@ -12,8 +12,8 @@
     "dist:win": "vite build && electron-builder --win portable nsis"
   },
   "build": {
-    "appId": "com.draftline.cad",
-    "productName": "Draftline",
+    "appId": "com.vektrym.cad",
+    "productName": "Vektrym",
     "directories": {
       "output": "release"
     },
@@ -22,6 +22,7 @@
       "electron/**/*"
     ],
     "win": {
+      "icon": "build/icon.png",
       "target": [
         {
           "target": "portable",

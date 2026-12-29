@@ -1,5 +1,5 @@
 /**
- * Draftline Reconstruction Intelligence Engine
+ * Vektrym Reconstruction Intelligence Engine
  * Converts raw PDF vector primitives into clean, CAD-grade parametric entities:
  *  - Cubic Bezier / polyline arc & circle fitting (Kåsa/Pratt least-squares)
  *  - Duplicate & micro-segment purging

@@ -1,5 +1,5 @@
 /**
- * Draftline DXF & SVG Importer
+ * Vektrym DXF & SVG Importer
  * Allows opening existing AutoCAD .DXF or .SVG files in addition to PDFs.
  */
 

@@ -1,5 +1,5 @@
 /**
- * Draftline — PDF to CAD Precision Studio
+ * Vektrym — PDF to CAD Precision Studio
  * Main application controller wiring PDF vector parsing, geometric reconstruction,
  * 2D drafting viewport, Compare/Diff curtain, Three.js 3D extrusion, AutoCAD command line,
  * and multi-format CAD exports.
@@ -85,9 +85,9 @@ app.innerHTML = `
     <!-- Top Header -->
     <header class="topbar">
       <div class="topbar-left">
-        <div class="brand" title="Draftline — PDF to CAD Studio">
+        <div class="brand" title="Vektrym — PDF to CAD Studio">
           ${ICONS.logo}
-          <span>Draftline</span>
+          <span>Vektrym</span>
         </div>
         <div class="divider-v"></div>
         <div class="file-menu-wrap" id="file-menu-wrap">
@@ -136,7 +136,7 @@ app.innerHTML = `
         <button class="btn-ghost" id="btn-import" title="Open PDF, DXF, SVG, or JSON (Cmd/Ctrl+O)">${ICONS.folder}<span>Open</span></button>
         <div class="divider-v"></div>
         <div class="doc-title-wrap" id="doc-title-wrap" title="Click to rename drawing">
-          <span class="doc-title" id="doc-title">Draftline</span>
+          <span class="doc-title" id="doc-title">Vektrym</span>
           <span class="doc-meta" id="doc-meta">—</span>
         </div>
       </div>
@@ -1598,7 +1598,7 @@ async function handleImportFile(file) {
       state.doc = { ...createEmptyDocument(baseTitle), ...data };
       vp2d.setDocument(state.doc, null, true);
       refreshAll();
-      toast('Opened Draftline project', 'ok');
+      toast('Opened Vektrym project', 'ok');
     }
   } else {
     toast('Unsupported file format. Drop a PDF, DXF, SVG, or JSON.', 'warn');
@@ -1718,8 +1718,8 @@ function createBlankDrawing() {
 
 function saveProjectJSON() {
   const slug = (state.doc.title || 'drawing').replace(/[^a-zA-Z0-9_\-]+/g, '_').toLowerCase();
-  downloadBlob(JSON.stringify(state.doc, null, 2), `${slug}.draftline.json`, 'application/json');
-  toast(`Saved ${slug}.draftline.json`, 'ok');
+  downloadBlob(JSON.stringify(state.doc, null, 2), `${slug}.vektrym.json`, 'application/json');
+  toast(`Saved ${slug}.vektrym.json`, 'ok');
 }
 
 function renameDrawing() {

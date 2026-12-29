@@ -1,5 +1,5 @@
 /**
- * Draftline Authentic AutoCAD-Style Vector PDF Generator
+ * Vektrym Authentic AutoCAD-Style Vector PDF Generator
  * Produces real, valid PDF 1.5 binary files complete with:
  *   - Optional Content Groups (/OCProperties & /OC /Lx BDC ... EMC) = AutoCAD Layers!
  *   - Exact vector lines, rectangles, cubic Bezier circles/arcs (just like DWG To PDF.pc3)
@@ -29,7 +29,7 @@ function hexToPdfRgb(hex) {
 }
 
 class PdfBuilder {
-  constructor(width = 842, height = 595, title = 'Draftline CAD Drawing') {
+  constructor(width = 842, height = 595, title = 'Vektrym CAD Drawing') {
     this.width = width;
     this.height = height;
     this.title = title;
@@ -220,7 +220,7 @@ class PdfBuilder {
 
     // Metadata Info dict
     const infoId = addObj(
-      `<< /Title (${escapePdfText(this.title)}) /Producer (AutoCAD PDF - High Quality Print / Draftline Engine) /Creator (AutoCAD Architecture 2026) >>`
+      `<< /Title (${escapePdfText(this.title)}) /Producer (AutoCAD PDF - High Quality Print / Vektrym Engine) /Creator (AutoCAD Architecture 2026) >>`
     );
 
     // Assemble PDF with exact byte offsets
@@ -293,7 +293,7 @@ function buildMultiPagePdf(builders, title = 'Complete Drawing Set') {
     `<< /Type /Catalog /Pages ${pagesId} 0 R /OCProperties << /OCGs [${ocgRefs.join(' ')}] /D << /ON [${ocgRefs.join(' ')}] /Order [${ocgRefs.join(' ')}] >> >> >>`;
 
   const infoId = addObj(
-    `<< /Title (${escapePdfText(title)}) /Producer (AutoCAD PDF - Multi-Sheet Set / Draftline Engine) /Creator (AutoCAD Architecture 2026) >>`
+    `<< /Title (${escapePdfText(title)}) /Producer (AutoCAD PDF - Multi-Sheet Set / Vektrym Engine) /Creator (AutoCAD Architecture 2026) >>`
   );
 
   let pdf = '%PDF-1.5\n%\xE2\xE3\xCF\xD3\n';

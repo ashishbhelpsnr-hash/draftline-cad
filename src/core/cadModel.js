@@ -1,5 +1,5 @@
 /**
- * Draftline CAD Data Model
+ * Vektrym CAD Data Model
  * Document, layers, entity factories, bounding boxes, transformations, and undo/redo history.
  */
 

@@ -1,5 +1,5 @@
 /**
- * Draftline High-DPI 2D CAD Viewport
+ * Vektrym High-DPI 2D CAD Viewport
  * - Smooth pan/zoom with zoom-to-cursor
  * - Architectural dual-scale adaptive grid
  * - Full OSNAP engine (Endpoint, Midpoint, Center, Quadrant, Intersection)

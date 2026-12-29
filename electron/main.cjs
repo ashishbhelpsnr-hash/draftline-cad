@@ -7,7 +7,8 @@ function createWindow() {
     height: 900,
     minWidth: 960,
     minHeight: 640,
-    title: 'Draftline — PDF to CAD Precision Studio',
+    title: 'Vektrym — PDF to CAD Precision Studio',
+    icon: path.join(__dirname, '../build/icon.png'),
     backgroundColor: '#0e1012',
     autoHideMenuBar: true,
     webPreferences: {

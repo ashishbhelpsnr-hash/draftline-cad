@@ -1,5 +1,5 @@
 /**
- * Draftline Real-Time 3D Extrusion Viewport (Three.js)
+ * Vektrym Real-Time 3D Extrusion Viewport (Three.js)
  * Automatically extrudes closed 2D CAD walls, columns, cylinders, and profiles
  * into an interactive architectural/mechanical 3D model with crisp edges and soft lighting.
  */

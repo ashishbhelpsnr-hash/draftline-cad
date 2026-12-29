@@ -1,5 +1,5 @@
 /**
- * Draftline PDF-to-CAD Parser
+ * Vektrym PDF-to-CAD Parser
  * Powered by pdfjs-dist v6 with full vector operator extraction, Form XObjects,
  * graphics state stack, Optional Content Group (/OCG AutoCAD Layer) recovery,
  * embedded text extraction, PDF raster reference rendering for Compare Mode,

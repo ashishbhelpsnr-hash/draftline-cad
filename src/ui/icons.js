@@ -1,5 +1,5 @@
 /**
- * Draftline Minimalistic 1.5px Technical Drafting Icon Set
+ * Vektrym Minimalistic 1.5px Technical Drafting Icon Set
  * Crisp vector glyphs crafted specifically for CAD workflows.
  */
 
@@ -7,7 +7,7 @@ const s = (paths, vb = '0 0 20 20') =>
   `<svg viewBox="${vb}" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
 export const ICONS = {
-  logo: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19L12 4l8 15"/><path d="M7.5 13h9"/><circle cx="12" cy="4" r="1.4" fill="currentColor" stroke="none"/></svg>`,
+  logo: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5l8 15 8-15"/><path d="M7.5 11.5L12 4l4.5 7.5" opacity="0.55"/><circle cx="12" cy="19.5" r="1.8" fill="#D9A05B" stroke="none"/></svg>`,
   select: s('<path d="M5 3l11 6.5-4.7 1.3-1.8 4.7L5 3z"/>'),
   pan: s('<path d="M10 3v14M3 10h14M10 3l-2 2M10 3l2 2M10 17l-2-2M10 17l2-2M3 10l2-2M3 10l2 2M17 10l-2-2M17 10l-2 2"/>'),
   line: s('<line x1="4" y1="16" x2="16" y2="4"/><circle cx="4" cy="16" r="1.5"/><circle cx="16" cy="4" r="1.5"/>'),
