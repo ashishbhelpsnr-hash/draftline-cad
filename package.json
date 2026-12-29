@@ -1,0 +1,44 @@
+{
+  "name": "draftline",
+  "version": "1.0.0",
+  "description": "Draftline — PDF to CAD Precision Studio",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "dist:win": "vite build && electron-builder --win portable nsis"
+  },
+  "build": {
+    "appId": "com.draftline.cad",
+    "productName": "Draftline",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    }
+  },
+  "devDependencies": {
+    "vite": "^8.4.5"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438",
+    "three": "^0.188.0"
+  }
+}

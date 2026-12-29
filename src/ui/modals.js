@@ -1,0 +1,449 @@
+/**
+ * Draftline Modals
+ * - Export Hub (DXF R2018/R2000/R12, SVG, Vector PDF, 3D OBJ/STL, CSV, JSON + Live DXF Inspector)
+ * - Sample AutoCAD PDF Gallery (Load or Download genuine multi-layer PDFs)
+ * - Keyboard Shortcuts & Command Line Reference
+ */
+
+import { ICONS } from './icons.js';
+import {
+  exportToDXF,
+  exportToSVG,
+  exportToVectorPDF,
+  exportToOBJ,
+  exportToSTL,
+  exportToCSV,
+  downloadBlob,
+} from '../core/exporters.js';
+import { SAMPLE_DRAWINGS } from '../core/samplePdf.js';
+
+function createModal(title, bodyHtml, wide = false) {
+  const backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop';
+  backdrop.innerHTML = `
+    <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${title}">
+      <div class="modal-header">
+        <h2>${title}</h2>
+        <button class="btn-icon" data-close aria-label="Close">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">${bodyHtml}</div>
+    </div>
+  `;
+  const close = () => backdrop.remove();
+  backdrop.querySelector('[data-close]').addEventListener('click', close);
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) close();
+  });
+  document.body.appendChild(backdrop);
+  return { backdrop, close };
+}
+
+export function openExportModal(doc, theme, toast, onBatchDxf) {
+  const slug = (doc.title || 'drawing').replace(/[^a-zA-Z0-9_\-]+/g, '_').toLowerCase();
+  const { backdrop, close } = createModal(
+    'Export CAD Drawing',
+    `
+      <div class="ctrl-row" style="padding-bottom:6px;border-bottom:1px solid var(--border)">
+        <span class="ctrl-label">AutoCAD DXF Compatibility</span>
+        <select class="ctrl-select" id="exp-dxf-ver">
+          <option value="R2018">AutoCAD R2018 (AC1032)</option>
+          <option value="R2000">AutoCAD R2000 (AC1015)</option>
+          <option value="R12">AutoCAD R12 (AC1009)</option>
+        </select>
+      </div>
+      <div class="export-grid">
+        <button class="export-card" data-exp="dxf">
+          <div><strong>AutoCAD .DXF</strong><span>Layers, linetypes, arcs, circles, text</span></div>
+          ${ICONS.download}
+        </button>
+        ${doc.pageCount > 1 ? `
+        <button class="export-card" data-exp="batch-dxf">
+          <div><strong>Batch Export All Sheets (.DXF)</strong><span>Export all ${doc.pageCount} sheets as DXF</span></div>
+          ${ICONS.layers}
+        </button>` : ''}
+        <button class="export-card" data-exp="svg">
+          <div><strong>Vector .SVG</strong><span>Grouped layers, crisp lineweights</span></div>
+          ${ICONS.download}
+        </button>
+        <button class="export-card" data-exp="pdf">
+          <div><strong>Vector .PDF</strong><span>Edited CAD back to clean PDF</span></div>
+          ${ICONS.download}
+        </button>
+        <button class="export-card" data-exp="obj">
+          <div><strong>3D Model .OBJ</strong><span>Extruded walls, columns &amp; parts</span></div>
+          ${ICONS.cube}
+        </button>
+        <button class="export-card" data-exp="stl">
+          <div><strong>3D Solid .STL</strong><span>Watertight mesh for CAD / printing</span></div>
+          ${ICONS.cube}
+        </button>
+        <button class="export-card" data-exp="csv">
+          <div><strong>Takeoff .CSV</strong><span>Lengths, closed areas &amp; block counts</span></div>
+          ${ICONS.file}
+        </button>
+        <button class="export-card" data-exp="json">
+          <div><strong>Draftline .JSON</strong><span>Lossless editable project file</span></div>
+          ${ICONS.download}
+        </button>
+        <button class="export-card" data-exp="inspect">
+          <div><strong>Inspect DXF Source</strong><span>Read &amp; copy raw DXF output</span></div>
+          ${ICONS.code}
+        </button>
+      </div>
+    `
+  );
+
+  const getVer = () => backdrop.querySelector('#exp-dxf-ver').value;
+
+  backdrop.querySelectorAll('[data-exp]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.exp;
+      if (kind === 'dxf') {
+        const ver = getVer();
+        downloadBlob(exportToDXF(doc, ver), `${slug}_${ver.toLowerCase()}.dxf`, 'application/dxf');
+        toast(`Exported ${slug}_${ver.toLowerCase()}.dxf`, 'ok');
+      } else if (kind === 'batch-dxf') {
+        const ver = getVer();
+        if (typeof onBatchDxf === 'function') {
+          close();
+          onBatchDxf(ver);
+        } else {
+          toast('Batch multi-sheet DXF export is not available for this drawing', 'info');
+        }
+      } else if (kind === 'svg') {
+        downloadBlob(exportToSVG(doc, theme === 'light'), `${slug}.svg`, 'image/svg+xml');
+        toast(`Exported ${slug}.svg`, 'ok');
+      } else if (kind === 'pdf') {
+        downloadBlob(exportToVectorPDF(doc), `${slug}_cad.pdf`, 'application/pdf');
+        toast(`Exported ${slug}_cad.pdf`, 'ok');
+      } else if (kind === 'obj') {
+        downloadBlob(exportToOBJ(doc), `${slug}.obj`, 'text/plain');
+        toast(`Exported ${slug}.obj`, 'ok');
+      } else if (kind === 'stl') {
+        downloadBlob(exportToSTL(doc), `${slug}.stl`, 'model/stl');
+        toast(`Exported ${slug}.stl`, 'ok');
+      } else if (kind === 'csv') {
+        downloadBlob(exportToCSV(doc), `${slug}_takeoff.csv`, 'text/csv');
+        toast(`Exported ${slug}_takeoff.csv`, 'ok');
+      } else if (kind === 'json') {
+        downloadBlob(JSON.stringify(doc, null, 2), `${slug}.draftline.json`, 'application/json');
+        toast(`Saved ${slug}.draftline.json`, 'ok');
+      } else if (kind === 'inspect') {
+        const dxf = exportToDXF(doc, getVer());
+        openDxfInspector(dxf, toast);
+      }
+    });
+  });
+}
+
+function openDxfInspector(dxfText, toast) {
+  const lines = dxfText.split('\n');
+  const snippet = lines.length > 600 ? lines.slice(0, 600).join('\n') + `\n... (${lines.length - 600} more lines)` : dxfText;
+  const { backdrop } = createModal(
+    `DXF Source Inspector (${lines.length.toLocaleString()} lines)`,
+    `
+      <pre class="dxf-preview">${snippet.replace(/</g, '&lt;')}</pre>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn-primary" id="btn-copy-dxf">Copy Full DXF</button>
+      </div>
+    `,
+    true
+  );
+  backdrop.querySelector('#btn-copy-dxf').addEventListener('click', () => {
+    navigator.clipboard?.writeText(dxfText);
+    toast('Copied DXF source to clipboard', 'ok');
+  });
+}
+
+export function openSamplesModal(onLoadSample, toast) {
+  const { backdrop, close } = createModal(
+    'Sample AutoCAD Vector PDFs',
+    `
+      <p style="margin:0;color:var(--text-secondary);font-size:12px;">
+        Each sample generates a genuine multi-layer PDF 1.5 file with Optional Content Groups (/OCG layers), Bezier arcs, hatches, and text — then runs it through our real PDF-to-CAD parser.
+      </p>
+      <div class="sample-list">
+        ${SAMPLE_DRAWINGS.map(
+          (s) => `
+          <div class="sample-item">
+            <div class="sample-info">
+              <strong>${s.name}</strong>
+              <span>${s.subtitle} · Scale ${s.scaleHint}</span>
+            </div>
+            <div class="sample-actions">
+              <button class="btn-outline" data-dl="${s.id}" title="Download raw PDF">PDF</button>
+              <button class="btn-primary" data-open="${s.id}">Convert</button>
+            </div>
+          </div>`
+        ).join('')}
+      </div>
+    `
+  );
+
+  backdrop.querySelectorAll('[data-open]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = SAMPLE_DRAWINGS.find((x) => x.id === btn.dataset.open);
+      if (s) {
+        close();
+        onLoadSample(s);
+      }
+    });
+  });
+
+  backdrop.querySelectorAll('[data-dl]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = SAMPLE_DRAWINGS.find((x) => x.id === btn.dataset.dl);
+      if (s) {
+        const bytes = s.buildPdf();
+        downloadBlob(bytes, `${s.id}_autocad_sample.pdf`, 'application/pdf');
+        toast(`Downloaded ${s.id}_autocad_sample.pdf`, 'ok');
+      }
+    });
+  });
+}
+
+export function openShortcutsModal() {
+  const shortcuts = [
+    ['Select / Marquee', 'V / ESC'],
+    ['Line', 'L'],
+    ['Polyline', 'PL'],
+    ['Rectangle', 'REC'],
+    ['Circle', 'C'],
+    ['Arc (3-Point)', 'A'],
+    ['Dimension', 'DI'],
+    ['Text Note', 'T'],
+    ['Measure Distance', 'ME'],
+    ['Move', 'M'],
+    ['Copy', 'CO'],
+    ['Rotate', 'RO'],
+    ['Mirror', 'MI'],
+    ['Scale', 'SC'],
+    ['Offset', 'O'],
+    ['Trim', 'TR'],
+    ['Erase Selected', 'DEL / E'],
+    ['Zoom Extents', 'Z'],
+    ['Undo / Redo', '⌘Z / ⌘⇧Z'],
+    ['Compare / 3D View', '2 / 3'],
+    ['Calibrate Scale', 'CAL'],
+    ['Focus Command Line', '/'],
+    ['New / Open File', '⌘N / ⌘O'],
+    ['Save / Export', '⌘S / ⌘E'],
+    ['Prev / Next Sheet', 'Shift+Scroll'],
+    ['Prev / Next Sheet (Keys)', 'PgUp / PgDn'],
+  ];
+
+  createModal(
+    'AutoCAD Aliases & Shortcuts',
+    `
+      <div class="shortcut-grid">
+        ${shortcuts
+          .map(
+            ([label, key]) => `<div class="shortcut-row"><span>${label}</span><span class="kbd">${key}</span></div>`
+          )
+          .join('')}
+      </div>
+      <p style="margin:4px 0 0;color:var(--text-muted);font-size:11px;">
+        Tip: Type relative coordinates like <code>@500,0</code> or polar <code>@1200&lt;45</code> directly in the command line while drafting.
+      </p>
+    `
+  );
+}
+
+export function openNewDrawingModal(onCreate) {
+  const { backdrop, close } = createModal(
+    'New Drawing',
+    `
+      <div class="ctrl-row">
+        <span class="ctrl-label">Drawing Name</span>
+        <input class="ctrl-input" id="new-doc-title" value="Untitled Drawing" style="width:240px;" />
+      </div>
+      <div class="ctrl-row">
+        <span class="ctrl-label">Units</span>
+        <select class="ctrl-select" id="new-doc-unit" style="width:240px;">
+          <option value="mm">Millimeters (mm)</option>
+          <option value="cm">Centimeters (cm)</option>
+          <option value="m">Meters (m)</option>
+          <option value="in">Inches (in)</option>
+          <option value="ft">Feet (ft)</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <span class="ctrl-label">Sheet Size</span>
+        <select class="ctrl-select" id="new-doc-sheet" style="width:240px;">
+          <option value="842x595">ISO A3 Landscape (420 × 297 mm)</option>
+          <option value="595x842">ISO A3 Portrait (297 × 420 mm)</option>
+          <option value="1191x842">ISO A2 Landscape (594 × 420 mm)</option>
+          <option value="1224x792">ANSI B / Tabloid (17 × 11 in)</option>
+          <option value="2592x1728">ARCH D (36 × 24 in)</option>
+        </select>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:6px;">
+        <button class="btn-outline" id="new-doc-cancel">Cancel</button>
+        <button class="btn-primary" id="new-doc-create">Create Blank Drawing</button>
+      </div>
+    `
+  );
+  const titleInput = backdrop.querySelector('#new-doc-title');
+  titleInput.focus();
+  titleInput.select();
+
+  const submit = () => {
+    const title = titleInput.value.trim() || 'Untitled Drawing';
+    const unit = backdrop.querySelector('#new-doc-unit').value;
+    const [w, h] = backdrop.querySelector('#new-doc-sheet').value.split('x').map(Number);
+    close();
+    onCreate({ title, unit, pageWidth: w, pageHeight: h });
+  };
+  backdrop.querySelector('#new-doc-cancel').addEventListener('click', close);
+  backdrop.querySelector('#new-doc-create').addEventListener('click', submit);
+  titleInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submit();
+  });
+}
+
+/**
+ * Plain-English Command Palette (⌘K / Ctrl+K)
+ * Lets novices search any CAD action by everyday words or classic AutoCAD aliases.
+ */
+export function openCommandPalette(commands) {
+  const backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop palette-backdrop';
+  backdrop.innerHTML = `
+    <div class="palette" role="dialog" aria-modal="true" aria-label="Quick Action Search">
+      <div class="palette-input-row">
+        <span style="color:var(--accent);display:flex;">${ICONS.search}</span>
+        <input class="palette-input" id="pal-input" placeholder="What do you want to do? (e.g. round corner, clean up, 3d, hatch, export…)" autocomplete="off" spellcheck="false" />
+        <span class="kbd">ESC</span>
+      </div>
+      <div class="palette-list" id="pal-list"></div>
+    </div>
+  `;
+  const close = () => backdrop.remove();
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) close();
+  });
+
+  const input = backdrop.querySelector('#pal-input');
+  const listEl = backdrop.querySelector('#pal-list');
+  let activeIdx = 0;
+  let filtered = commands.slice();
+
+  const render = () => {
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="empty-hint" style="border:none;">No matching actions. Try “line”, “clean”, “3d”, “guide”, or “export”.</div>`;
+      return;
+    }
+    listEl.innerHTML = filtered
+      .slice(0, 12)
+      .map(
+        (c, i) => `
+      <button class="palette-item ${i === activeIdx ? 'active' : ''}" data-pidx="${i}">
+        <div>
+          <strong>${c.title}</strong>
+          <span>${c.desc}</span>
+        </div>
+        ${c.key ? `<span class="kbd">${c.key}</span>` : ''}
+      </button>`
+      )
+      .join('');
+    listEl.querySelectorAll('[data-pidx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cmd = filtered[Number(btn.dataset.pidx)];
+        close();
+        cmd?.run();
+      });
+    });
+  };
+
+  input.addEventListener('input', () => {
+    const q = input.value.trim().toLowerCase();
+    filtered = q
+      ? commands.filter((c) => `${c.title} ${c.desc} ${c.keywords || ''} ${c.key || ''}`.toLowerCase().includes(q))
+      : commands.slice();
+    activeIdx = 0;
+    render();
+  });
+
+  input.addEventListener('keydown', (e) => {
+    const max = Math.min(filtered.length, 12);
+    if (e.key === 'Escape') return close();
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      activeIdx = (activeIdx + 1) % Math.max(1, max);
+      render();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      activeIdx = (activeIdx - 1 + Math.max(1, max)) % Math.max(1, max);
+      render();
+    } else if (e.key === 'Enter' && filtered[activeIdx]) {
+      e.preventDefault();
+      const cmd = filtered[activeIdx];
+      close();
+      cmd.run();
+    }
+  });
+
+  render();
+  document.body.appendChild(backdrop);
+  input.focus();
+}
+
+/**
+ * Repeat Pattern / Array Modal (Rectangular Grid or Polar Bolt Circle)
+ */
+export function openArrayModal(unitLabel, onApply) {
+  const { backdrop, close } = createModal(
+    'Repeat Pattern (Array)',
+    `
+      <div class="segmented" style="width:100%;justify-content:center;">
+        <button class="seg-btn active" data-amode="rect" style="flex:1;justify-content:center;">Rectangular Grid</button>
+        <button class="seg-btn" data-amode="polar" style="flex:1;justify-content:center;">Circular / Polar</button>
+      </div>
+      <div id="arr-rect-fields" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="ctrl-row"><span class="ctrl-label">Columns</span><input class="ctrl-input mono" id="arr-cols" type="number" min="1" max="30" value="3" /></div>
+        <div class="ctrl-row"><span class="ctrl-label">Rows</span><input class="ctrl-input mono" id="arr-rows" type="number" min="1" max="30" value="2" /></div>
+        <div class="ctrl-row"><span class="ctrl-label">Spacing X (${unitLabel})</span><input class="ctrl-input mono" id="arr-dx" type="number" step="10" value="500" /></div>
+        <div class="ctrl-row"><span class="ctrl-label">Spacing Y (${unitLabel})</span><input class="ctrl-input mono" id="arr-dy" type="number" step="10" value="500" /></div>
+      </div>
+      <div id="arr-polar-fields" style="display:none;flex-direction:column;gap:8px;">
+        <div class="ctrl-row"><span class="ctrl-label">Total Copies</span><input class="ctrl-input mono" id="arr-count" type="number" min="2" max="60" value="6" /></div>
+        <div class="ctrl-row"><span class="ctrl-label">Total Angle (°)</span><input class="ctrl-input mono" id="arr-angle" type="number" min="15" max="360" value="360" /></div>
+        <div class="ctrl-row"><span class="ctrl-label">Orbit Radius (${unitLabel})</span><input class="ctrl-input mono" id="arr-radius" type="number" min="0" step="10" value="400" /></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:6px;">
+        <button class="btn-outline" id="arr-cancel">Cancel</button>
+        <button class="btn-primary" id="arr-apply">Create Pattern</button>
+      </div>
+    `
+  );
+  let mode = 'rect';
+  backdrop.querySelectorAll('[data-amode]').forEach((b) => {
+    b.addEventListener('click', () => {
+      mode = b.dataset.amode;
+      backdrop.querySelectorAll('[data-amode]').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      backdrop.querySelector('#arr-rect-fields').style.display = mode === 'rect' ? 'flex' : 'none';
+      backdrop.querySelector('#arr-polar-fields').style.display = mode === 'polar' ? 'flex' : 'none';
+    });
+  });
+  backdrop.querySelector('#arr-cancel').addEventListener('click', close);
+  backdrop.querySelector('#arr-apply').addEventListener('click', () => {
+    close();
+    if (mode === 'rect') {
+      onApply({
+        mode: 'rect',
+        cols: Math.max(1, parseInt(backdrop.querySelector('#arr-cols').value, 10) || 1),
+        rows: Math.max(1, parseInt(backdrop.querySelector('#arr-rows').value, 10) || 1),
+        dx: parseFloat(backdrop.querySelector('#arr-dx').value) || 0,
+        dy: parseFloat(backdrop.querySelector('#arr-dy').value) || 0,
+      });
+    } else {
+      onApply({
+        mode: 'polar',
+        count: Math.max(2, parseInt(backdrop.querySelector('#arr-count').value, 10) || 6),
+        totalAngle: parseFloat(backdrop.querySelector('#arr-angle').value) || 360,
+        radius: Math.max(0, parseFloat(backdrop.querySelector('#arr-radius').value) || 0),
+      });
+    }
+  });
+}
