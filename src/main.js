@@ -1,8 +1,8 @@
 /**
- * Vektrym — PDF to CAD Precision Studio
- * Main application controller wiring PDF vector parsing, geometric reconstruction,
- * 2D drafting viewport, Compare/Diff curtain, Three.js 3D extrusion, AutoCAD command line,
- * and multi-format CAD exports.
+ * Vektrym — Precision CAD & Vector Studio
+ * Main application controller wiring AutoCAD DXF, PDF vector/raster parsing, SVG,
+ * geometric reconstruction, 2D drafting viewport, Compare/Diff curtain, Three.js 3D extrusion,
+ * AutoCAD command line, multi-page tabs, and multi-format CAD exports.
  */
 
 import './styles/app.css';
@@ -55,12 +55,15 @@ import {
   polygonCentroid,
 } from './core/geometry.js';
 
+const OPEN_SAMPLE_PREF_KEY = 'vektrym.openSampleOnStart';
+
 // ---------------- Application State ----------------
 const state = {
-  doc: createEmptyDocument('Loading...'),
+  doc: createEmptyDocument('Vektrym'),
   pdfDoc: null,
   refCanvas: null,
   rawCache: null,
+  pageScales: null,
   hasOCGLayers: false,
   extractionMode: 'VECTOR',
   reconOpts: { ...DEFAULT_RECON_OPTIONS },
@@ -71,6 +74,12 @@ const state = {
   tool: 'select',
   selectedIds: new Set(),
   history: new HistoryStack(80),
+  // Multi-page & window controls
+  pages: [],
+  activePageId: null,
+  minimizedPageIds: new Set(),
+  closedPdfSheets: new Set(),
+  maximized: false,
   // Transient tool interaction state
   pts: [],
   anchor: null,
@@ -81,11 +90,11 @@ const state = {
 // ---------------- Build Minimalistic DOM Shell ----------------
 const app = document.querySelector('#app');
 app.innerHTML = `
-  <div class="app-shell">
+  <div class="app-shell" id="app-shell">
     <!-- Top Header -->
     <header class="topbar">
       <div class="topbar-left">
-        <div class="brand" title="Vektrym — PDF to CAD Studio">
+        <div class="brand" title="Vektrym — Precision CAD & Vector Studio">
           ${ICONS.logo}
           <span>Vektrym</span>
         </div>
@@ -170,6 +179,15 @@ app.innerHTML = `
         <canvas id="cad-canvas"></canvas>
         <div id="viewport-3d"></div>
 
+        <!-- Open Pages Tab Bar (Close / Minimize / Maximize) -->
+        <div class="page-tabs-bar" id="page-tabs-bar"></div>
+
+        <!-- Maximize / Zen Restore Bar -->
+        <div class="zen-restore-bar" id="zen-restore-bar">
+          <span style="font-size:11px;color:var(--text-secondary);">Maximized View</span>
+          <button class="btn-ghost" id="btn-zen-restore" style="height:22px;padding:0 8px;font-size:11px;" title="Restore workspace (Esc / F11)">Restore</button>
+        </div>
+
         <!-- Floating Left Tool Rail -->
         <aside class="tool-rail" id="tool-rail" aria-label="CAD Drafting Tools"></aside>
 
@@ -207,8 +225,48 @@ app.innerHTML = `
         <!-- Floating Tool Hint -->
         <div class="floating-prompt" id="tool-prompt" style="display:none;"></div>
 
+        <!-- Minimized Pages Dock -->
+        <div class="minimized-dock" id="minimized-dock"></div>
+
         <!-- Multi-page PDF Sheet Selector -->
         <div class="sheet-pills" id="sheet-pills" style="display:none;"></div>
+
+        <!-- Clean Welcome / Start Screen (when no page is open) -->
+        <div class="welcome-overlay" id="welcome-overlay">
+          <div class="welcome-card">
+            <div class="welcome-head">
+              <img src="/vektrym-icon.png" alt="Vektrym" class="welcome-logo" />
+              <div>
+                <h1>Vektrym</h1>
+                <p>Precision CAD &amp; Vector Studio — AutoCAD DXF, PDF, SVG &amp; 3D</p>
+              </div>
+            </div>
+            <div class="welcome-actions">
+              <button class="welcome-btn" id="welcome-open">
+                <span style="color:var(--accent)">${ICONS.folder}</span>
+                <strong>Open File</strong>
+                <span>AutoCAD .DXF, vector or scanned .PDF, .SVG, or .JSON</span>
+              </button>
+              <button class="welcome-btn" id="welcome-new">
+                <span style="color:var(--emerald)">${ICONS.filePlus}</span>
+                <strong>New Drawing</strong>
+                <span>Start a clean 2D/3D CAD sheet with custom units &amp; size</span>
+              </button>
+              <button class="welcome-btn" id="welcome-samples">
+                <span style="color:var(--brass)">${ICONS.sparkle}</span>
+                <strong>Sample Drawings</strong>
+                <span>Try a 3-sheet architectural set, floor plan, or gearset</span>
+              </button>
+            </div>
+            <div class="welcome-footer">
+              <label class="welcome-check" title="Choose whether Vektrym opens a sample drawing automatically on launch">
+                <input type="checkbox" id="chk-open-sample-start" />
+                <span>Open sample drawing automatically on startup</span>
+              </label>
+              <span>Tip: Drop any file anywhere or press <kbd style="font-family:var(--font-mono)">⌘K</kbd></span>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Collapsible Right Inspector -->
@@ -223,7 +281,7 @@ app.innerHTML = `
           type="text"
           class="cmd-input"
           id="cmd-input"
-          placeholder="Type command or alias (L, C, REC, DI, M, RO, O, TR, CAL, 3D, EXPORT) or @dx,dy..."
+          placeholder="Type command or alias (L, C, REC, DI, M, RO, O, TR, SS, TAKEOFF, PURGE, 3D)..."
           autocomplete="off"
           spellcheck="false"
         />
@@ -254,8 +312,8 @@ app.innerHTML = `
   <div class="drop-overlay" id="drop-overlay">
     <div class="drop-card">
       <div style="color:var(--accent)">${ICONS.upload}</div>
-      <h3>Drop AutoCAD PDF to Convert</h3>
-      <p>Supports vector PDFs with layers, scanned blueprint PDFs, .DXF, .SVG, and .JSON</p>
+      <h3>Drop CAD, PDF, or Vector File</h3>
+      <p>Supports AutoCAD .DXF, vector &amp; scanned .PDFs, .SVG, and .vektrym.json</p>
     </div>
   </div>
 
@@ -443,28 +501,67 @@ async function stepSheet(delta, fromWheel = false) {
   toast(`Sheet ${next} / ${count}`, 'ok');
 }
 
+function getOpenPdfSheetNumbers() {
+  const count = state.doc.pageCount || 1;
+  const open = [];
+  for (let p = 1; p <= count; p++) {
+    if (!state.closedPdfSheets.has(p)) open.push(p);
+  }
+  return open;
+}
+
+function closePdfSheet(pageNum) {
+  const open = getOpenPdfSheetNumbers();
+  if (open.length <= 1) {
+    if (state.activePageId) closePageTab(state.activePageId);
+    return;
+  }
+  state.closedPdfSheets.add(pageNum);
+  const remaining = getOpenPdfSheetNumbers();
+  if (state.doc.activePage === pageNum && remaining.length > 0) {
+    const next = remaining.find((p) => p > pageNum) ?? remaining[remaining.length - 1];
+    loadPdfSheet(next);
+  } else {
+    refreshSheets();
+  }
+  toast(`Closed sheet P${pageNum}`, 'info');
+}
+
 function refreshSheets() {
   const el = document.querySelector('#sheet-pills');
   const count = state.doc.pageCount || 1;
-  if (count <= 1) {
+  if (!state.activePageId || count <= 1) {
+    el.style.display = 'none';
+    return;
+  }
+  const openSheets = getOpenPdfSheetNumbers();
+  if (openSheets.length === 0) {
     el.style.display = 'none';
     return;
   }
   el.style.display = 'flex';
   el.title = 'Click ‹ ›, scroll here, Shift+Wheel on canvas, or mouse Back/Forward to switch sheets';
-  const cur = Math.max(1, Math.min(count, state.doc.activePage || 1));
-  const items = getVisiblePages(cur, count);
-  const pageBtns = items
+  const cur = openSheets.includes(state.doc.activePage) ? state.doc.activePage : openSheets[0];
+  const visible = openSheets.length <= 9 ? openSheets : getVisiblePages(cur, count).filter((p) => p === '…' || !state.closedPdfSheets.has(p));
+  const curIdx = openSheets.indexOf(cur);
+
+  const pageBtns = visible
     .map((p) => {
       if (p === '…') return `<span class="sheet-ellipsis">…</span>`;
       return `<button class="sheet-btn ${cur === p ? 'active' : ''}" data-page="${p}">P${p}</button>`;
     })
     .join('');
+
   el.innerHTML = `
-    <button class="sheet-btn sheet-nav" data-sheet-step="-1" ${cur <= 1 ? 'disabled' : ''} title="Previous sheet (Shift+Scroll Up)">‹</button>
+    <button class="sheet-btn sheet-nav" data-sheet-step="-1" ${curIdx <= 0 ? 'disabled' : ''} title="Previous sheet (Shift+Scroll Up)">‹</button>
     ${pageBtns}
-    <button class="sheet-btn sheet-nav" data-sheet-step="1" ${cur >= count ? 'disabled' : ''} title="Next sheet (Shift+Scroll Down)">›</button>
-    <button class="sheet-counter" id="sheet-jump" title="Click to jump to a sheet number">${cur} / ${count}</button>
+    <button class="sheet-btn sheet-nav" data-sheet-step="1" ${curIdx >= openSheets.length - 1 ? 'disabled' : ''} title="Next sheet (Shift+Scroll Down)">›</button>
+    <button class="sheet-counter" id="sheet-jump" title="Click to jump to a sheet number">${curIdx + 1} / ${openSheets.length}</button>
+    <span class="sheet-win-actions">
+      <button class="tab-win-btn" id="sheet-min-btn" title="Minimize page">−</button>
+      <button class="tab-win-btn" id="sheet-max-btn" title="Maximize / Restore page (F11)">□</button>
+      <button class="tab-win-btn close" id="sheet-close-btn" title="Close sheet P${cur}">×</button>
+    </span>
   `;
   el.querySelectorAll('[data-page]').forEach((b) => {
     b.addEventListener('click', () => loadPdfSheet(Number(b.dataset.page)));
@@ -475,17 +572,265 @@ function refreshSheets() {
   el.querySelector('#sheet-jump')?.addEventListener('click', () => {
     const inp = prompt(`Jump to sheet (1–${count}):`, String(cur));
     const n = parseInt(inp, 10);
-    if (Number.isFinite(n) && n >= 1 && n <= count) {
+    if (Number.isFinite(n) && n >= 1 && n <= count && !state.closedPdfSheets.has(n)) {
       loadPdfSheet(n);
       toast(`Sheet ${n} / ${count}`, 'ok');
     }
   });
+  el.querySelector('#sheet-min-btn')?.addEventListener('click', () => {
+    if (state.activePageId) minimizePageTab(state.activePageId);
+  });
+  el.querySelector('#sheet-max-btn')?.addEventListener('click', () => toggleMaximize());
+  el.querySelector('#sheet-close-btn')?.addEventListener('click', () => closePdfSheet(cur));
+}
+
+function saveActivePageSnapshot() {
+  if (!state.activePageId) return;
+  const tab = state.pages.find((p) => p.id === state.activePageId);
+  if (!tab) return;
+  tab.title = state.doc.title || tab.title;
+  tab.sourceType = state.doc.sourceType || tab.sourceType;
+  tab.doc = state.doc;
+  tab.pdfDoc = state.pdfDoc;
+  tab.refCanvas = state.refCanvas;
+  tab.rawCache = state.rawCache;
+  tab.pageScales = state.pageScales;
+  tab.hasOCGLayers = state.hasOCGLayers;
+  tab.extractionMode = state.extractionMode;
+  tab.reconOpts = { ...state.reconOpts };
+  tab.closedPdfSheets = new Set(state.closedPdfSheets);
+  tab.selectedIds = new Set(state.selectedIds);
+}
+
+function openAsPageTab(sourceType = 'CAD') {
+  saveActivePageSnapshot();
+  const id = uid('page');
+  state.closedPdfSheets = new Set();
+  const entry = {
+    id,
+    title: state.doc.title || 'Untitled',
+    sourceType: state.doc.sourceType || sourceType,
+    doc: state.doc,
+    pdfDoc: state.pdfDoc,
+    refCanvas: state.refCanvas,
+    rawCache: state.rawCache,
+    pageScales: state.pageScales,
+    hasOCGLayers: state.hasOCGLayers,
+    extractionMode: state.extractionMode,
+    reconOpts: { ...state.reconOpts },
+    closedPdfSheets: new Set(),
+    selectedIds: new Set(state.selectedIds),
+  };
+  state.pages.push(entry);
+  state.activePageId = id;
+  state.minimizedPageIds.delete(id);
+  refreshPageTabs();
+  refreshWelcome();
+}
+
+function activatePageTab(tabId) {
+  if (state.activePageId === tabId && !state.minimizedPageIds.has(tabId)) return;
+  saveActivePageSnapshot();
+  const tab = state.pages.find((p) => p.id === tabId);
+  if (!tab) return;
+  state.minimizedPageIds.delete(tabId);
+  state.activePageId = tabId;
+  state.doc = tab.doc;
+  state.pdfDoc = tab.pdfDoc;
+  state.refCanvas = tab.refCanvas;
+  state.rawCache = tab.rawCache;
+  state.pageScales = tab.pageScales;
+  state.hasOCGLayers = tab.hasOCGLayers;
+  state.extractionMode = tab.extractionMode;
+  state.reconOpts = { ...tab.reconOpts };
+  state.closedPdfSheets = new Set(tab.closedPdfSheets);
+  state.selectedIds = new Set(tab.selectedIds);
+  state.history.clear();
+  vp2d.selectedIds = new Set(state.selectedIds);
+  vp2d.setDocument(state.doc, state.refCanvas, true);
+  if (state.viewMode === '3d') vp3d.loadDocument(state.doc, true);
+  refreshAll();
+}
+
+function minimizePageTab(tabId) {
+  const tab = state.pages.find((p) => p.id === tabId);
+  if (!tab) return;
+  if (state.activePageId === tabId) saveActivePageSnapshot();
+  state.minimizedPageIds.add(tabId);
+  if (state.maximized) toggleMaximize(false);
+
+  if (state.activePageId === tabId) {
+    const next = state.pages.find((p) => p.id !== tabId && !state.minimizedPageIds.has(p.id));
+    if (next) {
+      state.activePageId = null;
+      activatePageTab(next.id);
+    } else {
+      state.activePageId = null;
+      state.doc = createEmptyDocument('Vektrym');
+      state.pdfDoc = null;
+      state.refCanvas = null;
+      vp2d.setDocument(state.doc, null, true);
+      refreshAll();
+    }
+  } else {
+    refreshPageTabs();
+    refreshWelcome();
+  }
+  toast(`Minimized "${tab.title}"`, 'info');
+}
+
+function restorePageTab(tabId) {
+  state.minimizedPageIds.delete(tabId);
+  activatePageTab(tabId);
+}
+
+function closePageTab(tabId) {
+  const idx = state.pages.findIndex((p) => p.id === tabId);
+  if (idx === -1) return;
+  const [removed] = state.pages.splice(idx, 1);
+  state.minimizedPageIds.delete(tabId);
+
+  if (state.activePageId === tabId) {
+    const next =
+      state.pages.find((p, i) => i >= idx && !state.minimizedPageIds.has(p.id)) ||
+      [...state.pages].reverse().find((p) => !state.minimizedPageIds.has(p.id));
+    state.activePageId = null;
+    if (next) {
+      activatePageTab(next.id);
+    } else {
+      if (state.maximized) toggleMaximize(false);
+      state.doc = createEmptyDocument('Vektrym');
+      state.pdfDoc = null;
+      state.refCanvas = null;
+      state.rawCache = null;
+      vp2d.setDocument(state.doc, null, true);
+      refreshAll();
+    }
+  } else {
+    refreshPageTabs();
+    refreshWelcome();
+  }
+  toast(`Closed "${removed.title}"`, 'info');
+}
+
+function toggleMaximize(force) {
+  if (!state.activePageId && force !== false) return;
+  state.maximized = typeof force === 'boolean' ? force : !state.maximized;
+  document.querySelector('#app-shell')?.classList.toggle('maximized', state.maximized);
+  setTimeout(() => {
+    vp2d.resize?.();
+    vp2d.requestRender();
+    if (state.viewMode === '3d') vp3d.resize?.();
+  }, 40);
+}
+
+function refreshPageTabs() {
+  const bar = document.querySelector('#page-tabs-bar');
+  const dock = document.querySelector('#minimized-dock');
+  if (!bar || !dock) return;
+
+  const visibleTabs = state.pages.filter((p) => !state.minimizedPageIds.has(p.id));
+  const minimizedTabs = state.pages.filter((p) => state.minimizedPageIds.has(p.id));
+
+  if (visibleTabs.length === 0) {
+    bar.innerHTML = '';
+    bar.style.display = 'none';
+  } else {
+    bar.style.display = 'flex';
+    bar.innerHTML = visibleTabs
+      .map((t) => {
+        const isActive = t.id === state.activePageId;
+        const label = isActive ? (state.doc.title || t.title) : t.title;
+        const badge = (isActive ? state.doc.sourceType : t.sourceType) || 'CAD';
+        return `
+          <div class="page-tab ${isActive ? 'active' : ''}" data-tab-id="${t.id}" title="${label}">
+            <span class="page-tab-badge">${badge}</span>
+            <span class="page-tab-title">${label}</span>
+            <span class="page-tab-actions">
+              <button class="tab-win-btn" data-tab-min="${t.id}" title="Minimize page">−</button>
+              <button class="tab-win-btn" data-tab-max="${t.id}" title="${state.maximized && isActive ? 'Restore size' : 'Maximize page (F11)'}">□</button>
+              <button class="tab-win-btn close" data-tab-close="${t.id}" title="Close page">×</button>
+            </span>
+          </div>
+        `;
+      })
+      .join('');
+
+    bar.querySelectorAll('[data-tab-id]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('.page-tab-actions')) return;
+        activatePageTab(el.dataset.tabId);
+      });
+    });
+    bar.querySelectorAll('[data-tab-min]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        minimizePageTab(btn.dataset.tabMin);
+      });
+    });
+    bar.querySelectorAll('[data-tab-max]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (state.activePageId !== btn.dataset.tabMax) activatePageTab(btn.dataset.tabMax);
+        toggleMaximize();
+      });
+    });
+    bar.querySelectorAll('[data-tab-close]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closePageTab(btn.dataset.tabClose);
+      });
+    });
+  }
+
+  if (minimizedTabs.length === 0) {
+    dock.innerHTML = '';
+    dock.style.display = 'none';
+  } else {
+    dock.style.display = 'flex';
+    dock.innerHTML = minimizedTabs
+      .map(
+        (t) => `
+          <div class="minimized-pill" data-restore-id="${t.id}" title="Click to restore ${t.title}">
+            <span class="dot"></span>
+            <span>${t.title}</span>
+            <button class="tab-win-btn close" data-min-close="${t.id}" title="Close">×</button>
+          </div>
+        `
+      )
+      .join('');
+    dock.querySelectorAll('[data-restore-id]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-min-close]')) return;
+        restorePageTab(el.dataset.restoreId);
+      });
+    });
+    dock.querySelectorAll('[data-min-close]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closePageTab(btn.dataset.minClose);
+      });
+    });
+  }
+}
+
+function refreshWelcome() {
+  const el = document.querySelector('#welcome-overlay');
+  if (!el) return;
+  const show = !state.activePageId;
+  el.classList.toggle('visible', show);
+  const chk = document.querySelector('#chk-open-sample-start');
+  if (chk) {
+    chk.checked = localStorage.getItem(OPEN_SAMPLE_PREF_KEY) === 'true';
+  }
 }
 
 function refreshAll() {
   refreshHeader();
   refreshInspector();
   refreshSheets();
+  refreshPageTabs();
+  refreshWelcome();
   vp2d.requestRender();
 }
 
@@ -1496,6 +1841,8 @@ async function loadPdfBytes(bytes, title, suggestedScale = 1, pageScales = null)
     const initialScale = pageScales?.[0] ?? suggestedScale;
     state.reconOpts.scaleFactor = initialScale;
     state.doc.scaleFactor = initialScale;
+    state.doc.sourceType = 'PDF';
+    openAsPageTab('PDF');
     await loadPdfSheet(1);
     toast(`Converted ${numPages > 1 ? `sheet 1/${numPages}` : 'PDF'} — ${state.doc.entities.length} CAD entities (${state.doc.audit.arcsFitted + state.doc.audit.circlesFitted} curves fit)`, 'ok');
   } catch (err) {
@@ -1568,6 +1915,8 @@ async function handleImportFile(file) {
   } else if (ext === 'dxf') {
     const txt = await file.text();
     const res = parseDXF(txt);
+    state.pdfDoc = null;
+    state.pageScales = null;
     state.doc = createEmptyDocument(baseTitle);
     state.doc.sourceType = 'DXF';
     state.doc.layers = res.layers;
@@ -1575,12 +1924,15 @@ async function handleImportFile(file) {
     state.doc.activeLayer = res.layers[0]?.name || '0';
     state.rawCache = null;
     state.refCanvas = null;
+    openAsPageTab('DXF');
     vp2d.setDocument(state.doc, null, true);
     refreshAll();
     toast(`Opened DXF (${res.entities.length} entities)`, 'ok');
   } else if (ext === 'svg') {
     const txt = await file.text();
     const res = parseSVG(txt);
+    state.pdfDoc = null;
+    state.pageScales = null;
     state.doc = createEmptyDocument(baseTitle);
     state.doc.sourceType = 'SVG';
     state.doc.layers = res.layers;
@@ -1588,6 +1940,7 @@ async function handleImportFile(file) {
     state.doc.activeLayer = res.layers[0]?.name || '0';
     state.rawCache = null;
     state.refCanvas = null;
+    openAsPageTab('SVG');
     vp2d.setDocument(state.doc, null, true);
     refreshAll();
     toast(`Imported SVG (${res.entities.length} entities)`, 'ok');
@@ -1595,7 +1948,13 @@ async function handleImportFile(file) {
     const txt = await file.text();
     const data = JSON.parse(txt);
     if (data && Array.isArray(data.entities)) {
+      state.pdfDoc = null;
+      state.pageScales = null;
       state.doc = { ...createEmptyDocument(baseTitle), ...data };
+      state.doc.sourceType = state.doc.sourceType || 'JSON';
+      state.rawCache = null;
+      state.refCanvas = null;
+      openAsPageTab('JSON');
       vp2d.setDocument(state.doc, null, true);
       refreshAll();
       toast('Opened Vektrym project', 'ok');
@@ -1678,6 +2037,12 @@ function runCommand(raw) {
     return refreshInspector();
   }
   if (up === 'AUDIT' || up === 'HEAL' || up === 'CLEAN' || up === 'OPTIMIZE') return inspectorActions.smartOptimize();
+  if (up === 'SS' || up === 'SELECTSIMILAR') return selectSimilar();
+  if (up === 'TAKEOFF' || up === 'BOQ' || up === 'QTY') return runQuantityTakeoff();
+  if (up === 'PURGE' || up === 'PU') return runPurgeUnused();
+  if (up === 'MAXIMIZE' || up === 'ZEN') return toggleMaximize();
+  if (up === 'MINIMIZE' || up === 'MIN') return state.activePageId ? minimizePageTab(state.activePageId) : null;
+  if (up === 'CLOSE') return state.activePageId ? closePageTab(state.activePageId) : null;
   if (up === 'RECONVERT' || up === 'CONVERT') return inspectorActions.reconvert();
   if (up === 'EXPORT' || up === 'DXF') return openExportHub();
   if (up === 'NEW') return createBlankDrawing();
@@ -1688,6 +2053,76 @@ function runCommand(raw) {
   if (up === 'DEL' || up === 'DELETE') return inspectorActions.deleteSelected();
 
   toast(`Unknown command: ${cmd}`, 'warn');
+}
+
+// ---------------- Pro CAD Productivity Features ----------------
+function selectSimilar() {
+  if (!state.activePageId) return;
+  const sel = state.doc.entities.filter((e) => state.selectedIds.has(e.id));
+  if (sel.length === 0) {
+    toast('Select at least one entity first, then run Select Similar (SS)', 'warn');
+    return;
+  }
+  const ref = sel[0];
+  const matches = state.doc.entities.filter(
+    (e) => e.type === ref.type && e.layer === ref.layer
+  );
+  state.selectedIds = new Set(matches.map((e) => e.id));
+  vp2d.selectedIds = new Set(state.selectedIds);
+  refreshAll();
+  toast(`Selected ${matches.length} similar ${ref.type} entities on layer "${ref.layer}"`, 'ok');
+}
+
+function runQuantityTakeoff() {
+  if (!state.activePageId) return;
+  const u = UNITS[state.doc.unit] || UNITS.mm;
+  const factor = (state.doc.scaleFactor || 1) / u.factor;
+  let totalLen = 0;
+  let totalArea = 0;
+  let circles = 0;
+  let texts = 0;
+  for (const e of state.doc.entities) {
+    if (e.type === 'TEXT') texts++;
+    else if (e.type === 'CIRCLE') {
+      circles++;
+      totalLen += getEntityLength(e) * factor;
+      totalArea += getEntityArea(e) * factor * factor;
+    } else {
+      totalLen += getEntityLength(e) * factor;
+      totalArea += getEntityArea(e) * factor * factor;
+    }
+  }
+  const csv = exportToCSV(state.doc);
+  const slug = (state.doc.title || 'takeoff').replace(/[^a-zA-Z0-9_\-]+/g, '_').toLowerCase();
+  downloadBlob(csv, `${slug}_takeoff.csv`, 'text/csv;charset=utf-8');
+  toast(
+    `Takeoff exported: ${state.doc.entities.length} items · Len ${totalLen.toFixed(1)} ${u.label} · Area ${totalArea.toFixed(1)} ${u.label}² · ${circles} circles`,
+    'ok'
+  );
+}
+
+function runPurgeUnused() {
+  if (!state.activePageId) return;
+  pushUndo();
+  const beforeEnts = state.doc.entities.length;
+  const beforeLayers = state.doc.layers.length;
+  state.doc.entities = state.doc.entities.filter((e) => {
+    if (e.type === 'LINE') return dist({ x: e.x1, y: e.y1 }, { x: e.x2, y: e.y2 }) > 1e-4;
+    if (e.type === 'CIRCLE') return (e.r || 0) > 1e-4;
+    if (e.type === 'TEXT') return Boolean((e.text || '').trim());
+    return true;
+  });
+  const usedLayers = new Set(state.doc.entities.map((e) => e.layer));
+  usedLayers.add('0');
+  state.doc.layers = state.doc.layers.filter((l) => usedLayers.has(l.name));
+  if (!usedLayers.has(state.doc.activeLayer)) {
+    state.doc.activeLayer = state.doc.layers[0]?.name || '0';
+  }
+  refreshAll();
+  toast(
+    `Purged ${beforeEnts - state.doc.entities.length} zero-length entities & ${beforeLayers - state.doc.layers.length} empty layers`,
+    'ok'
+  );
 }
 
 // ---------------- File Actions ----------------
@@ -1709,6 +2144,7 @@ function createBlankDrawing() {
     state.selectedIds.clear();
     state.history.clear();
     vp2d.selectedIds.clear();
+    openAsPageTab('NEW');
     setViewMode('2d');
     vp2d.setDocument(state.doc, null, true);
     refreshAll();
@@ -1812,11 +2248,17 @@ function openGuide() {
 function openPalette() {
   openCommandPalette([
     { title: 'Smart Optimize & Cleanup', desc: 'Remove duplicates, straighten crooked walls & heal micro-gaps', keywords: 'clean fix optimize audit heal', key: 'CLEAN', run: () => inspectorActions.smartOptimize() },
+    { title: 'Select Similar Entities', desc: 'Select all objects matching the selected type and layer', keywords: 'select similar batch filter layer', key: 'SS', run: () => selectSimilar() },
+    { title: 'Quantity Takeoff / BOQ (CSV)', desc: 'Export total lengths, areas, and circle counts to CSV', keywords: 'takeoff boq schedule quantity area length csv', key: 'TAKEOFF', run: () => runQuantityTakeoff() },
+    { title: 'Purge Unused Layers & Zero Geometry', desc: 'Remove empty layers and zero-length lines cleanly', keywords: 'purge clean empty layers audit', key: 'PURGE', run: () => runPurgeUnused() },
+    { title: 'Maximize / Restore Page (Zen View)', desc: 'Expand the drawing to fill 100% of the screen', keywords: 'maximize zen fullscreen expand restore', key: 'F11', run: () => toggleMaximize() },
+    { title: 'Minimize Current Page', desc: 'Tuck current page into the bottom dock', keywords: 'minimize dock hide page', key: 'MIN', run: () => state.activePageId && minimizePageTab(state.activePageId) },
+    { title: 'Close Current Page', desc: 'Close the active drawing tab', keywords: 'close exit tab page', key: '⌘W', run: () => state.activePageId && closePageTab(state.activePageId) },
     { title: 'Compare PDF vs CAD (Split Curtain)', desc: 'Drag divider to verify conversion accuracy visually', keywords: 'diff overlay verify proof', key: '2', run: () => setViewMode('compare') },
     { title: 'Open 3D Extrusion View', desc: 'Orbit extruded walls, windows, columns & parts', keywords: '3d model solid extrude orbit', key: '3', run: () => setViewMode('3d') },
     { title: 'User Guide (Beginner Friendly)', desc: 'Step-by-step instructions & AutoCAD comparison', keywords: 'help tutorial learn novice docs', key: 'F1', run: () => openGuide() },
     { title: 'New Blank Drawing', desc: 'Start fresh with custom units & sheet size', keywords: 'create file blank sheet', key: '⌘N', run: () => createBlankDrawing() },
-    { title: 'Open PDF / DXF / SVG / JSON', desc: 'Convert a new AutoCAD PDF or CAD file', keywords: 'import upload file load', key: '⌘O', run: () => document.querySelector('#file-input').click() },
+    { title: 'Open PDF / DXF / SVG / JSON', desc: 'Open an AutoCAD DXF, PDF, SVG, or Vektrym file', keywords: 'import upload file load dxf pdf', key: '⌘O', run: () => document.querySelector('#file-input').click() },
     { title: 'Browse Sample AutoCAD PDFs', desc: 'Load 3-sheet set, Floor Plan, Gearset, or P&ID', keywords: 'example demo template', run: () => openSamples() },
     { title: 'Export Drawing (DXF, SVG, PDF, 3D)', desc: 'Download AutoCAD-ready DXF or 3D OBJ/STL', keywords: 'download autocad dwg save stl obj', key: '⌘E', run: () => openExportModal(state.doc, state.theme, toast) },
     { title: 'Save Project (.json)', desc: 'Save lossless editable project with layers & pins', keywords: 'backup save', key: '⌘S', run: () => saveProjectJSON() },
@@ -1966,13 +2408,19 @@ window.addEventListener('keydown', (e) => {
     if (mk === 'o') { e.preventDefault(); return document.querySelector('#file-input').click(); }
     if (mk === 's') { e.preventDefault(); return saveProjectJSON(); }
     if (mk === 'e') { e.preventDefault(); return openExportHub(); }
+    if (mk === 'w' && state.activePageId) { e.preventDefault(); return closePageTab(state.activePageId); }
   }
   if (e.key === 'F1') {
     e.preventDefault();
     return openGuide();
   }
+  if (e.key === 'F11') {
+    e.preventDefault();
+    return toggleMaximize();
+  }
   if (e.key === 'Escape') {
     closeFileMenu();
+    if (state.maximized) toggleMaximize(false);
     return setTool('select');
   }
   if (e.key === 'Delete' || e.key === 'Backspace') return inspectorActions.deleteSelected();
@@ -2053,7 +2501,22 @@ window.addEventListener('keyup', (e) => {
   if (e.code === 'Space') vp2d.spaceDown = false;
 });
 
-// Drag & Drop PDF Import
+// Welcome Screen & Zen Restore Wiring
+document.querySelector('#btn-zen-restore')?.addEventListener('click', () => toggleMaximize(false));
+document.querySelector('#welcome-open')?.addEventListener('click', () => document.querySelector('#file-input').click());
+document.querySelector('#welcome-new')?.addEventListener('click', createBlankDrawing);
+document.querySelector('#welcome-samples')?.addEventListener('click', openSamples);
+document.querySelector('#chk-open-sample-start')?.addEventListener('change', (e) => {
+  localStorage.setItem(OPEN_SAMPLE_PREF_KEY, e.target.checked ? 'true' : 'false');
+  toast(
+    e.target.checked
+      ? 'Will open sample drawing automatically on startup'
+      : 'Will open clean Welcome screen on startup',
+    'info'
+  );
+});
+
+// Drag & Drop File Import
 const dropOverlay = document.querySelector('#drop-overlay');
 let dragCounter = 0;
 window.addEventListener('dragenter', (e) => {
@@ -2074,10 +2537,13 @@ window.addEventListener('drop', (e) => {
   if (file) handleImportFile(file);
 });
 
-// ---------------- Boot with Real Multi-Sheet Sample AutoCAD PDF ----------------
+// ---------------- Boot (Respects Startup Preference; Clean Welcome by Default) ----------------
 (async () => {
   refreshAll();
-  const initial = SAMPLE_DRAWINGS[0]; // Complete Drawing Set — 3 Sheets (A-101, M-204, E-308)
-  const bytes = initial.buildPdf();
-  await loadPdfBytes(bytes, initial.name, initial.suggestedScale, initial.pageScales || null);
+  const openSample = localStorage.getItem(OPEN_SAMPLE_PREF_KEY) === 'true';
+  if (openSample) {
+    const initial = SAMPLE_DRAWINGS[0];
+    const bytes = initial.buildPdf();
+    await loadPdfBytes(bytes, initial.name, initial.suggestedScale, initial.pageScales || null);
+  }
 })();

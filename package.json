@@ -1,7 +1,7 @@
 {
   "name": "vektrym",
   "version": "1.0.0",
-  "description": "Vektrym — PDF to CAD Precision Studio",
+  "description": "Vektrym — Precision CAD & Vector Studio",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
