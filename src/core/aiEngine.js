@@ -193,7 +193,7 @@ function findNearestCompanionText(target, allTexts) {
     const dx = cx - tx;
     const dy = cy - ty;
     const d = Math.hypot(dx, dy);
-    if (d > 220) continue;
+    if (d > 480) continue;
     // Slight preference for text to the right or directly below
     const dirBonus = (dx > 0 && Math.abs(dy) < 24) || (dy > 0 && Math.abs(dx) < 24) ? 0.75 : 1.0;
     const score = d * dirBonus;

@@ -22,19 +22,38 @@ export function getTokenSignature(str) {
 }
 
 /**
- * Coarse pattern family (collapses run lengths of digits/letters):
- * "TB12-04" -> "A+0+-0+"
+ * Coarse case-insensitive pattern family (collapses run lengths of digits/letters):
+ * "tb11 11a" and "TB12-04B" -> "L+0+ 0+L+" / "L+0+-0+L+"
  */
 export function getPatternFamily(str) {
-  const sig = getTokenSignature(str);
-  return sig
-    .replace(/A+/g, 'A+')
-    .replace(/a+/g, 'a+')
-    .replace(/0+/g, '0+');
+  return (str || '')
+    .trim()
+    .replace(/[A-Za-z]+/g, 'L+')
+    .replace(/[0-9]+/g, '0+');
 }
 
 function getTextCenter(e) {
   return { x: e.x ?? 0, y: e.y ?? 0 };
+}
+
+function collectMultiLineDescription(anchorText, allTexts, excludeSigs) {
+  const base = anchorText.text.trim();
+  const ax = anchorText.x ?? 0;
+  const ay = anchorText.y ?? 0;
+  const lh = Math.max(8, anchorText.height || 10);
+  const parts = [{ y: ay, text: base }];
+  for (const cand of allTexts) {
+    if (cand.id === anchorText.id) continue;
+    const ct = cand.text.trim();
+    if (!ct || excludeSigs.has(getTokenSignature(ct))) continue;
+    const dy = (cand.y ?? 0) - ay;
+    const dx = Math.abs((cand.x ?? 0) - ax);
+    if (dy > 0 && dy <= lh * 2.2 && dx <= lh * 6) {
+      parts.push({ y: cand.y ?? 0, text: ct });
+    }
+  }
+  parts.sort((a, b) => a.y - b.y);
+  return parts.map((p) => p.text).join(' ');
 }
 
 function hasNearbyBoxOrCircle(doc, pt, radius = 45) {
@@ -206,18 +225,19 @@ export function findMatchesWithVisionModel(model, doc) {
     if (score < 0.35 && !isTrainedPositive) continue;
 
     // Find best associated description text near learned (dx, dy) offset
+    const maxDescDist = Math.max(500, (doc?.pageWidth || 842) * 0.45, expectedDist * 2.8);
     let bestDesc = null;
     let bestDescErr = Infinity;
     for (const cand of texts) {
       if (cand.id === t.id) continue;
       const cText = cand.text.trim();
       // Skip things that look like another terminal key if we already know the key family
-      if (posSigs.has(getTokenSignature(cText))) continue;
+      if (posSigs.has(getTokenSignature(cText)) || posFams.has(getPatternFamily(cText))) continue;
       const cpt = getTextCenter(cand);
       const cdx = cpt.x - pt.x;
       const cdy = cpt.y - pt.y;
       const d = Math.hypot(cdx, cdy);
-      if (d > Math.max(220, expectedDist * 2.8)) continue;
+      if (d > maxDescDist) continue;
 
       let err = d;
       if (avgDx != null && avgDy != null) {
@@ -229,11 +249,12 @@ export function findMatchesWithVisionModel(model, doc) {
       }
     }
 
+    const fullDesc = bestDesc ? collectMultiLineDescription(bestDesc, texts, posSigs) : '—';
     const confidence = Math.min(99, Math.round(score * 100));
     results.push({
       id: t.id,
       keyText: raw,
-      descText: bestDesc ? bestDesc.text.trim() : '—',
+      descText: fullDesc,
       descId: bestDesc?.id || null,
       layer: t.layer || '0',
       pt,
