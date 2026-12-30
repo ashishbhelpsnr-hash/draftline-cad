@@ -564,7 +564,7 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
           terminalIds.add(ch.id);
           expandedTerminals.push({
             ...item,
-            tok: { ...ch, text: `${tok.text.trim()}${ch.text.trim().toUpperCase()}` },
+            tok: { ...ch, text: ch.text.trim().toUpperCase() },
           });
         }
         continue;
@@ -574,7 +574,7 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
   }
 
   const results = [];
-  const seenKeys = new Set();
+  const seenKeyPts = new Map();
 
   for (const { tok, score, isTrained } of expandedTerminals) {
     let fullKey = tok.text.toUpperCase();
@@ -582,8 +582,10 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
       fullKey = `${detectedPrefix}-${fullKey}`;
     }
     if (negSet.has(fullKey)) continue;
-    if (seenKeys.has(`${sheetNum}:${fullKey}`)) continue;
-    seenKeys.add(`${sheetNum}:${fullKey}`);
+    const prevPts = seenKeyPts.get(`${sheetNum}:${fullKey}`) || [];
+    if (prevPts.some((p) => Math.hypot(p.x - tok.x, p.y - tok.y) < 40)) continue;
+    prevPts.push({ x: tok.x, y: tok.y });
+    seenKeyPts.set(`${sheetNum}:${fullKey}`, prevPts);
 
     // Find best non-terminal description token using learned (avgDx, avgDy) spatial vector when available,
     // constrained to the local row/neighborhood so blank terminals don't steal distant rows or other columns.
