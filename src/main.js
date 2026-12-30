@@ -35,6 +35,7 @@ import {
   findMatchesWithVisionModel,
   runSheetOcr,
   runExternalVisionApi,
+  ocrRegionAroundPoint,
   detectSheetTbPrefix,
   getSavedVisionApiKey,
   saveVisionApiKey,
@@ -972,49 +973,84 @@ function handlePointerDown(rawWorld, screenPt, ev) {
   const t = state.tool;
 
   if (t === 'vision_pick') {
-    const texts = (state.doc?.entities || []).filter((e) => e.type === 'TEXT' && (e.text || '').trim());
+    const sheetNum = state.doc?.activePage || 1;
+    const cacheKey = `${state.activePageId || 'none'}:${sheetNum}`;
+    const ocrWords = state.ocrCache[cacheKey] || [];
+    const candidates = [
+      ...(state.doc?.entities || []).filter((e) => e.type === 'TEXT' && (e.text || '').trim()),
+      ...ocrWords,
+    ];
     let nearest = null;
     let bestD = Infinity;
-    for (const te of texts) {
+    for (const te of candidates) {
       const d = dist(rawWorld, { x: te.x ?? 0, y: te.y ?? 0 });
       if (d < bestD) {
         bestD = d;
         nearest = te;
       }
     }
-    if (!nearest || bestD > 120) {
-      toast('Click closer to a text label on the drawing', 'warn');
-      return;
-    }
-    if (!state.visionPick?.keyEnt) {
-      state.visionPick = { keyEnt: nearest };
-      state.selectedIds = new Set([nearest.id]);
-      vp2d.selectedIds = new Set(state.selectedIds);
-      vp2d.requestRender();
-      updatePrompt(`<strong>AI VISION</strong> · Selected "${nearest.text.trim()}" — Click its description (or Right-Click to skip)`);
+
+    const handlePicked = (picked) => {
+      if (!picked || !picked.text?.trim()) return;
+      if (!state.visionPick?.keyEnt) {
+        state.visionPick = { keyEnt: picked };
+        if (picked.id && !String(picked.id).startsWith('ocr_')) {
+          state.selectedIds = new Set([picked.id]);
+          vp2d.selectedIds = new Set(state.selectedIds);
+          vp2d.requestRender();
+        }
+        updatePrompt(`<strong>AI VISION</strong> · Selected "${picked.text.trim()}" — Now click its signal description on the drawing (or Right-Click to skip)`);
+        toast(`Picked terminal "${picked.text.trim()}" — now click its description`, 'info');
+      } else {
+        const kEnt = state.visionPick.keyEnt;
+        const dEnt = picked.id !== kEnt.id ? picked : null;
+        const model = state.visionModels[0];
+        trainVisionModel(
+          model,
+          {
+            keyText: kEnt.text,
+            descText: dEnt ? dEnt.text : '',
+            layer: kEnt.layer || '0',
+            height: kEnt.height || 10,
+            dx: dEnt ? (dEnt.x ?? 0) - (kEnt.x ?? 0) : 0,
+            dy: dEnt ? (dEnt.y ?? 0) - (kEnt.y ?? 0) : 0,
+            pt: { x: kEnt.x ?? 0, y: kEnt.y ?? 0 },
+          },
+          true,
+          state.doc
+        );
+        saveVisionModels(state.visionModels);
+        state.visionPick = null;
+        setTool('select');
+        toast(`AI learned: "${kEnt.text.trim()}"${dEnt ? ` → "${dEnt.text.trim()}"` : ''}`, 'ok');
+        openVisionTrainer();
+      }
+    };
+
+    if (nearest && bestD <= 140) {
+      handlePicked(nearest);
+    } else if (state.refCanvas) {
+      const stepLabel = !state.visionPick?.keyEnt ? 'terminal number' : 'signal description';
+      toast(`Reading ${stepLabel} at clicked spot…`, 'info');
+      ocrRegionAroundPoint(state.refCanvas, rawWorld, state.doc.pageWidth, state.doc.pageHeight).then((ocrTxt) => {
+        const confirmed = prompt(`Confirm ${stepLabel} at clicked spot:`, ocrTxt || '');
+        if (confirmed && confirmed.trim()) {
+          handlePicked({
+            id: `pick_${Date.now()}`,
+            text: confirmed.trim(),
+            x: rawWorld.x,
+            y: rawWorld.y,
+            height: 10,
+            layer: 'OCR-PICK',
+          });
+        }
+      });
     } else {
-      const kEnt = state.visionPick.keyEnt;
-      const dEnt = nearest.id !== kEnt.id ? nearest : null;
-      const model = state.visionModels[0];
-      trainVisionModel(
-        model,
-        {
-          keyText: kEnt.text,
-          descText: dEnt ? dEnt.text : '',
-          layer: kEnt.layer,
-          height: kEnt.height,
-          dx: dEnt ? (dEnt.x ?? 0) - (kEnt.x ?? 0) : 0,
-          dy: dEnt ? (dEnt.y ?? 0) - (kEnt.y ?? 0) : 0,
-          pt: { x: kEnt.x ?? 0, y: kEnt.y ?? 0 },
-        },
-        true,
-        state.doc
-      );
-      saveVisionModels(state.visionModels);
-      state.visionPick = null;
-      setTool('select');
-      toast(`AI trained on "${kEnt.text.trim()}"${dEnt ? ` → "${dEnt.text.trim()}"` : ''}`, 'ok');
-      openVisionTrainer();
+      const stepLabel = !state.visionPick?.keyEnt ? 'terminal number' : 'signal description';
+      const typed = prompt(`No text found at spot. Enter ${stepLabel} (e.g. TBOP1-01):`, '');
+      if (typed && typed.trim()) {
+        handlePicked({ id: `pick_${Date.now()}`, text: typed.trim(), x: rawWorld.x, y: rawWorld.y, height: 10, layer: '0' });
+      }
     }
     return;
   }
@@ -2194,6 +2230,8 @@ function openVisionTrainer() {
   const cacheKey = `${state.activePageId || 'none'}:${sheetNum}`;
 
   openVisionTrainerModal(state.doc, model, {
+    getOcrWords: () => state.ocrCache[cacheKey] || [],
+    onTeachEmpty: () => toast('Select a Terminal/Key from the dropdown first, or click Pick Example on Drawing', 'warn'),
     getDetectedPrefix: () => detectSheetTbPrefix(state.doc, state.ocrCache[cacheKey] || []),
     onSetPrefix: (prefix) => {
       model.sheetPrefixes = model.sheetPrefixes || {};
@@ -2249,8 +2287,9 @@ function openVisionTrainer() {
       toast('Click an example label on the drawing', 'info');
     },
     onTeachFromIds: (keyId, descId) => {
-      const kEnt = state.doc.entities.find((e) => e.id === keyId);
-      const dEnt = descId ? state.doc.entities.find((e) => e.id === descId) : null;
+      const pool = [...(state.doc?.entities || []), ...(state.ocrCache[cacheKey] || [])];
+      const kEnt = pool.find((e) => e.id === keyId);
+      const dEnt = descId ? pool.find((e) => e.id === descId) : null;
       if (!kEnt) return;
       trainVisionModel(
         model,

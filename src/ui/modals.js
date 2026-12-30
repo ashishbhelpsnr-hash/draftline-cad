@@ -591,10 +591,15 @@ export function openVisionTrainerModal(doc, model, callbacks) {
   const sheetNum = doc?.activePage || 1;
   const pageCount = doc?.pageCount || 1;
   const detectedPrefix = callbacks.getDetectedPrefix?.() || '';
+  const ocrWords = callbacks.getOcrWords?.() || [];
   const textEnts = (doc?.entities || []).filter((e) => e.type === 'TEXT' && (e.text || '').trim());
-  const textOptions = textEnts
-    .slice(0, 140)
-    .map((t) => `<option value="${t.id}">${t.text.trim().slice(0, 48)} (${t.layer || '0'})</option>`)
+  const allPickables = [
+    ...textEnts.map((t) => ({ id: t.id, label: `${t.text.trim().slice(0, 44)} (${t.layer || '0'})` })),
+    ...ocrWords.slice(0, 120).map((w) => ({ id: w.id, label: `${w.text.trim().slice(0, 44)} (OCR)` })),
+  ];
+  const textOptions = allPickables
+    .slice(0, 200)
+    .map((t) => `<option value="${t.id}">${t.label}</option>`)
     .join('');
 
   const { backdrop, close } = createModal(
@@ -681,7 +686,11 @@ export function openVisionTrainerModal(doc, model, callbacks) {
 
   const refreshView = () => {
     const statsEl = backdrop.querySelector('#vt-stats');
-    statsEl.textContent = `Model v${model.version || 1} · ${model.positives.length} verified ✓ · ${model.negatives.length} rejected ✕ · Saved locally`;
+    const offsetPos = model.positives.filter((p) => p.descText && (Math.abs(p.dx) > 1 || Math.abs(p.dy) > 1));
+    const offsetStr = offsetPos.length
+      ? ` · Offset (${Math.round(offsetPos.reduce((a, p) => a + p.dx, 0) / offsetPos.length)}, ${Math.round(offsetPos.reduce((a, p) => a + p.dy, 0) / offsetPos.length)})`
+      : '';
+    statsEl.textContent = `Model v${model.version || 1} · ${model.positives.length} verified ✓ · ${model.negatives.length} rejected ✕${offsetStr}`;
 
     currentResults = callbacks.onSearch();
     const activeCount = currentResults.filter((r) => r.statusTag !== 'SPARE').length;
@@ -822,6 +831,14 @@ export function openVisionTrainerModal(doc, model, callbacks) {
       if (updatedPrefix && !backdrop.querySelector('#vt-prefix-inp').value.trim()) {
         backdrop.querySelector('#vt-prefix-inp').value = updatedPrefix;
       }
+      // Repopulate dropdowns with newly OCR-discovered labels
+      const freshOcr = callbacks.getOcrWords?.() || [];
+      const freshHtml = [
+        ...textEnts.map((t) => `<option value="${t.id}">${t.text.trim().slice(0, 44)} (${t.layer || '0'})</option>`),
+        ...freshOcr.slice(0, 120).map((w) => `<option value="${w.id}">${w.text.trim().slice(0, 44)} (OCR)</option>`),
+      ].slice(0, 200).join('');
+      backdrop.querySelector('#vt-seed-key').innerHTML = `<option value="">— Select Terminal / Key —</option>${freshHtml}`;
+      backdrop.querySelector('#vt-seed-desc').innerHTML = `<option value="">— Optional Description —</option>${freshHtml}`;
       setProgress('');
       refreshView();
     } catch (err) {
@@ -843,7 +860,10 @@ export function openVisionTrainerModal(doc, model, callbacks) {
   backdrop.querySelector('#vt-add-seed').addEventListener('click', () => {
     const keyId = backdrop.querySelector('#vt-seed-key').value;
     const descId = backdrop.querySelector('#vt-seed-desc').value;
-    if (!keyId) return;
+    if (!keyId) {
+      callbacks.onTeachEmpty?.();
+      return;
+    }
     callbacks.onTeachFromIds(keyId, descId || null);
     refreshView();
   });

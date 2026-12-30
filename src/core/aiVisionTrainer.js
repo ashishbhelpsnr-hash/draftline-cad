@@ -356,8 +356,38 @@ function looksLikeTerminalPin(str) {
 }
 
 /**
+ * Run offline OCR on a small cropped region around a clicked point (for SHX vector-stroke picking).
+ */
+export async function ocrRegionAroundPoint(canvas, worldPt, pageWidth, pageHeight, boxW = 220, boxH = 70) {
+  if (!canvas || !worldPt) return '';
+  const sx = canvas.width / (pageWidth || canvas.width);
+  const sy = canvas.height / (pageHeight || canvas.height);
+  const cx = worldPt.x * sx;
+  const cy = worldPt.y * sy;
+  const rw = Math.round(boxW * sx);
+  const rh = Math.round(boxH * sy);
+  const x0 = Math.max(0, Math.round(cx - rw * 0.5));
+  const y0 = Math.max(0, Math.round(cy - rh * 0.5));
+  const w = Math.min(canvas.width - x0, rw);
+  const h = Math.min(canvas.height - y0, rh);
+  if (w <= 4 || h <= 4) return '';
+
+  const off = document.createElement('canvas');
+  off.width = w * 2;
+  off.height = h * 2;
+  const ctx = off.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, off.width, off.height);
+  ctx.drawImage(canvas, x0, y0, w, h, 0, 0, off.width, off.height);
+
+  const worker = await getOcrWorker();
+  const { data } = await worker.recognize(off);
+  return (data?.text || '').replace(/\s+/g, ' ').trim();
+}
+
+/**
  * Hybrid search: finds terminal numbers (via trained Vision examples + structural terminal pin rules + OCR)
- * and pairs each individual terminal with its associated signal description & SPARE status.
+ * and pairs each individual terminal with its associated signal description using learned spatial (dx, dy) offset.
  */
 export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum = 1) {
   const allTokens = mergePdfAndOcrTokens(doc, ocrWords);
@@ -374,6 +404,11 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
   const posFams = new Set(posList.map((p) => p.family));
   const posLayers = new Set(posList.map((p) => p.layer));
   const w = model?.weights || createDefaultVisionModel().weights;
+
+  // Learned spatial offset (dx, dy) from terminal -> description
+  const offsetPos = posList.filter((p) => p.descText && (Math.abs(p.dx) > 1 || Math.abs(p.dy) > 1));
+  const avgDx = offsetPos.length ? offsetPos.reduce((a, p) => a + p.dx, 0) / offsetPos.length : null;
+  const avgDy = offsetPos.length ? offsetPos.reduce((a, p) => a + p.dy, 0) / offsetPos.length : null;
 
   const terminalTokens = [];
   const terminalIds = new Set();
@@ -407,7 +442,6 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
   const seenKeys = new Set();
 
   for (const { tok, score, isTrained } of terminalTokens) {
-    // Build full terminal label using detected/overridden TB prefix if tok is a bare pin (like 01, 31, 31A)
     let fullKey = tok.text.toUpperCase();
     if (!/^TB/i.test(fullKey) && detectedPrefix) {
       fullKey = `${detectedPrefix}-${fullKey}`;
@@ -416,16 +450,24 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
     if (seenKeys.has(`${sheetNum}:${fullKey}`)) continue;
     seenKeys.add(`${sheetNum}:${fullKey}`);
 
-    // Find nearest non-terminal description token
+    // Find best non-terminal description token using learned (avgDx, avgDy) spatial vector when available
     const nonTermTokens = allTokens.filter(
       (c) => !terminalIds.has(c.id) && !isTitleBlockBoilerplate(c.text, c.x, c.y, pageW, pageH) && c.text.length >= 2
     );
     let bestDescTok = null;
-    let bestDist = Infinity;
+    let bestErr = Infinity;
+    const maxR = Math.max(500, pageW * 0.45);
     for (const c of nonTermTokens) {
-      const d = Math.hypot(c.x - tok.x, c.y - tok.y);
-      if (d < bestDist && d <= Math.max(450, pageW * 0.4)) {
-        bestDist = d;
+      const cdx = c.x - tok.x;
+      const cdy = c.y - tok.y;
+      const d = Math.hypot(cdx, cdy);
+      if (d > maxR) continue;
+      const err =
+        avgDx != null && avgDy != null
+          ? Math.hypot(cdx - avgDx, cdy - avgDy) * 0.8 + d * 0.2
+          : d;
+      if (err < bestErr) {
+        bestErr = err;
         bestDescTok = c;
       }
     }
