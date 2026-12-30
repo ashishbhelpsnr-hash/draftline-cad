@@ -567,17 +567,18 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
           terminalIds.add(ch.id);
           const next = children[i + 1];
           const nextL = next?.text.trim().toUpperCase();
+          const grp = tok.text.trim();
           if (pairMap[L] && nextL === pairMap[L]) {
             terminalIds.add(next.id);
             expandedTerminals.push({
               ...item,
-              tok: { ...ch, text: `${L},${nextL}`, altPt: { x: next.x, y: next.y } },
+              tok: { ...ch, text: `${grp}${L},${nextL}`, altPt: { x: next.x, y: next.y } },
             });
             i++;
           } else {
             expandedTerminals.push({
               ...item,
-              tok: { ...ch, text: L },
+              tok: { ...ch, text: `${grp}${L}` },
             });
           }
         }
