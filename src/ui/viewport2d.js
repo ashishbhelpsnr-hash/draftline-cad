@@ -822,6 +822,7 @@ export class Viewport2D {
           break;
         }
         case 'TEXT': {
+          if (e.sourceKind === 'shx-annot' && !isSelected) break;
           const pos = this.worldToScreen(e.x, e.y);
           const px = Math.max(5, (e.height || 8) * this.zoom);
           if (px < 4.5 && !isSelected) break;

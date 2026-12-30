@@ -324,15 +324,19 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
   lineTokens.sort((a, b) => a.x - b.x);
 
   const lines = [];
-  // Check if anchor is line 2 (e.g. "OFF/ON CMD") with a tightly-paired header line 6-16pt directly above
-  const above = allTokens.filter(
-    (t) =>
-      !excludeIds.has(t.id) &&
-      t.y - ay > 5 &&
-      t.y - ay <= 16 &&
-      t.x >= ax - 40 &&
-      t.x <= ax + 240
-  );
+  const lineStr = lineTokens.map((t) => t.text).join(' ');
+  // Check if anchor is line 2 (e.g. "OFF/ON CMD", "FAULTS") with a tightly-paired header line 6-14pt directly above
+  const above =
+    lineStr.length <= 18
+      ? allTokens.filter(
+          (t) =>
+            !excludeIds.has(t.id) &&
+            t.y - ay > 5 &&
+            t.y - ay <= 14 &&
+            t.x >= ax - 40 &&
+            t.x <= ax + 240
+        )
+      : [];
   if (above.length) {
     above.sort((a, b) => a.x - b.x);
     lines.push(above);
@@ -345,7 +349,7 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
     (t) =>
       !excludeIds.has(t.id) &&
       ay - t.y > 5 &&
-      ay - t.y <= 25 &&
+      ay - t.y <= 16 &&
       t.x >= ax - 40 &&
       t.x <= ax + 240
   );
@@ -368,8 +372,8 @@ function isTitleBlockBoilerplate(str, x, y, pageW, pageH) {
   // CAD coords: y=0 is bottom (title block), y=pageH is top (border header)
   if (y < ph * 0.165) return true;
   if (y > ph - 36 || x < 55 || x > pw * 0.95) return true;
-  if (/^\(\d+_\d+\)$/.test(s)) return true; // Sheet cross-references like (2_01), (2_02)
-  return /^(DIMENSIONS|ARE|IN|mm\)|FIRST|ANGLE|PROJECTION|DRG\.|SHEET|SHEETS|BHARAT|HEAVY|ELECTRICALS|LIMITED\.?|ELECTRONICS|DIVISION,?|BANGALORE|APPROVED|CHECKED|DRAWN|DATE|SIGN|NAME|TITLE:|SIZE|A3|COPYRIGHT|REV\.?|ALTERED|LIST|OF|TERMINALS|=RP-TBOP1|SHT\.?REF\.?|EXTERNAL|PARTICULARS|TB)$/i.test(
+  if (/^\(?\d+_\d+\)?$/.test(s)) return true; // Sheet cross-references like (2_01), 6_10, 6_11
+  return /^(DIMENSIONS|ARE|IN|mm\)|FIRST|ANGLE|PROJECTION|DRG\.|SHEET|SHEETS|BHARAT|HEAVY|ELECTRICALS|LIMITED\.?|ELECTRONICS|DIVISION,?|BANGALORE|APPROVED|CHECKED|DRAWN|DATE|SIGN|NAME|TITLE:|SIZE|A3|COPYRIGHT|REV\.?|ALTERED|LIST|OF|TERMINALS|=RP-TBOP1|SHT\.?REF\.?|EXTERNAL|PARTICULARS|TB|TERMINAL|MODULE|DESCRIPTION|TO)$/i.test(
     s
   );
 }
@@ -524,10 +528,55 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
     terminalTokens.push({ tok, score: Math.min(0.99, score), isTrained });
   }
 
+  // Skip bare TB block header (e.g. "TB14") when individual pins also exist
+  const filteredTerminals =
+    terminalTokens.length > 1 && detectedPrefix
+      ? terminalTokens.filter(({ tok }) => tok.text.trim().toUpperCase() !== detectedPrefix)
+      : terminalTokens;
+
+  // Expand grouped sub-pins (e.g. "11" + vertical sub-pins "A".."H" -> "11A".."11H")
+  const subLetters = allTokens.filter(
+    (t) =>
+      !isTitleBlockBoilerplate(t.text, t.x, t.y, pageW, pageH) &&
+      /^[A-H]$/i.test(t.text.trim()) &&
+      !terminalIds.has(t.id)
+  );
+  const expandedTerminals = [];
+  for (const item of filteredTerminals) {
+    const { tok } = item;
+    if (/^\d{2}$/.test(tok.text.trim()) && subLetters.length) {
+      // Find next lower 2-digit group number in the same column
+      const nextLower = filteredTerminals
+        .filter(
+          (o) =>
+            o !== item &&
+            /^\d{2}$/.test(o.tok.text.trim()) &&
+            Math.abs(o.tok.x - tok.x) <= 35 &&
+            o.tok.y < tok.y - 12
+        )
+        .sort((a, b) => b.tok.y - a.tok.y)[0];
+      const minY = nextLower ? nextLower.tok.y + 10 : tok.y - 260;
+      const children = subLetters
+        .filter((s) => Math.abs(s.x - tok.x) <= 35 && s.y <= tok.y + 8 && s.y >= minY)
+        .sort((a, b) => b.y - a.y);
+      if (children.length >= 1) {
+        for (const ch of children) {
+          terminalIds.add(ch.id);
+          expandedTerminals.push({
+            ...item,
+            tok: { ...ch, text: `${tok.text.trim()}${ch.text.trim().toUpperCase()}` },
+          });
+        }
+        continue;
+      }
+    }
+    expandedTerminals.push(item);
+  }
+
   const results = [];
   const seenKeys = new Set();
 
-  for (const { tok, score, isTrained } of terminalTokens) {
+  for (const { tok, score, isTrained } of expandedTerminals) {
     let fullKey = tok.text.toUpperCase();
     if (!/^TB/i.test(fullKey) && detectedPrefix) {
       fullKey = `${detectedPrefix}-${fullKey}`;
@@ -550,14 +599,14 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
       if (avgDx != null && avgDy != null) {
         if (Math.abs(cdy - avgDy) > 18 || Math.abs(cdx - avgDx) > 135) continue;
       } else {
-        if (Math.abs(cdy) > 16 || cdx < -150 || d > 240) continue;
+        if (Math.abs(cdy) > 18 || cdx < -150 || d > 520) continue;
       }
-      const hasWord = /[A-Za-z]{3,}/.test(c.text);
-      const wordBonus = hasWord ? -28 : 18;
+      const isDescWord = /[A-Za-z]{3,}/.test(c.text) && !/^(FC|TB|K|R|S|X)-?\d+$/i.test(c.text.trim());
+      const wordPenalty = isDescWord ? 0 : 500;
       const err =
         avgDx != null && avgDy != null
-          ? Math.hypot(cdx - avgDx, cdy - avgDy) * 0.95 + d * 0.05 + wordBonus
-          : d + wordBonus;
+          ? Math.hypot(cdx - avgDx, cdy - avgDy) * 0.95 + d * 0.05 + wordPenalty
+          : d + wordPenalty;
       if (err < bestErr) {
         bestErr = err;
         bestDescTok = c;
