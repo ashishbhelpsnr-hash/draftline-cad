@@ -85,7 +85,8 @@ export async function runSheetOcr(canvas, pageWidth, pageHeight) {
   const words = [];
   for (const w of data?.words || []) {
     const txt = (w.text || '').trim();
-    if (!txt || (w.confidence || 0) < 35) continue;
+    if (!txt || (w.confidence || 0) < 20) continue;
+    if (/^[^A-Za-z0-9]+$/.test(txt)) continue;
     const bx = w.bbox || {};
     const x = ((bx.x0 ?? 0) + (bx.x1 ?? 0)) * 0.5 * scaleX;
     const y = ph - ((bx.y0 ?? 0) + (bx.y1 ?? 0)) * 0.5 * scaleY;
@@ -328,8 +329,9 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
     (t) =>
       !excludeIds.has(t.id) &&
       ay - t.y > lh * 0.85 &&
-      ay - t.y <= Math.min(20, lh * 1.65) &&
-      Math.abs(t.x - ax) <= 45
+      ay - t.y <= 25 &&
+      t.x >= ax - 40 &&
+      t.x <= ax + 240
   );
   if (below.length) {
     below.sort((a, b) => a.x - b.x);

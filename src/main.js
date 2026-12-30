@@ -287,9 +287,9 @@ app.innerHTML = `
             <div class="welcome-footer">
               <span>Supports AutoCAD .DXF, .PDF, .SVG, and .vektrym.json</span>
               <span style="display:inline-flex;align-items:center;gap:8px;">
-                <a href="/Vektrym.1.0.0.exe" download="Vektrym.1.0.0.exe" style="color:var(--accent);text-decoration:none;font-weight:500;">⬇ Windows .exe</a>
+                <a href="https://github.com/ashishbhelpsnr-hash/draftline-cad/releases/latest" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-weight:500;">⬇ Windows .exe (GitHub)</a>
                 <span>·</span>
-                <a href="/Vektrym-Windows.zip" download="Vektrym-Windows.zip" style="color:var(--emerald);text-decoration:none;font-weight:500;">⬇ .zip (if .exe blocked)</a>
+                <a href="https://github.com/ashishbhelpsnr-hash/draftline-cad/actions" target="_blank" rel="noopener" style="color:var(--emerald);text-decoration:none;font-weight:500;">⬇ Build Artifacts</a>
               </span>
             </div>
           </div>
@@ -2231,6 +2231,7 @@ function openVisionTrainer() {
   const cacheKey = `${state.activePageId || 'none'}:${sheetNum}`;
 
   openVisionTrainerModal(state.doc, model, {
+    hasRefCanvas: () => !!state.refCanvas,
     getOcrWords: () => state.ocrCache[cacheKey] || [],
     onTeachEmpty: () => toast('Select a Terminal/Key from the dropdown first, or click Pick Example on Drawing', 'warn'),
     getDetectedPrefix: () => detectSheetTbPrefix(state.doc, state.ocrCache[cacheKey] || []),
@@ -2267,7 +2268,7 @@ function openVisionTrainer() {
         if (state.ocrCache[pKey]?.length) continue;
         onProgress(`Scanning sheet ${p} / ${total} with offline OCR…`);
         const page = await state.pdfDoc.getPage(p);
-        const vp = page.getViewport({ scale: 1.5 });
+        const vp = page.getViewport({ scale: 2.0 });
         const off = document.createElement('canvas');
         off.width = Math.round(vp.width);
         off.height = Math.round(vp.height);

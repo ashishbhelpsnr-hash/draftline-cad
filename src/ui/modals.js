@@ -708,10 +708,11 @@ export function openVisionTrainerModal(doc, model, callbacks) {
       return;
     }
 
+    const latestOcr = callbacks.getOcrWords?.() || [];
     const descOptionsHtml = Array.from(
       new Set([
         ...textEnts.map((t) => t.text.trim()),
-        ...ocrWords.map((w) => w.text.trim()),
+        ...latestOcr.map((w) => w.text.trim()),
       ])
     )
       .filter((s) => s.length >= 2)
@@ -902,6 +903,11 @@ export function openVisionTrainerModal(doc, model, callbacks) {
   });
 
   refreshView();
+
+  // Auto-scan SHX vector-stroke text on PDF sheets if not yet OCR-cached
+  if (ocrWords.length === 0 && callbacks.hasRefCanvas?.()) {
+    setTimeout(() => backdrop.querySelector('#vt-ocr-sheet')?.click(), 60);
+  }
 }
 
 
