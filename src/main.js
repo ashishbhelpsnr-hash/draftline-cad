@@ -18,6 +18,7 @@ import {
   openCommandPalette,
   openArrayModal,
   openAiAssistantModal,
+  openVisionTrainerModal,
 } from './ui/modals.js';
 import { openUserGuideModal } from './ui/guideModal.js';
 import {
@@ -25,6 +26,13 @@ import {
   autoClassifyLayersWithAI,
   interpretNaturalCommand,
 } from './core/aiEngine.js';
+import {
+  loadVisionModels,
+  saveVisionModels,
+  createDefaultVisionModel,
+  trainVisionModel,
+  findMatchesWithVisionModel,
+} from './core/aiVisionTrainer.js';
 
 import {
   createEmptyDocument,
@@ -84,6 +92,9 @@ const state = {
   minimizedPageIds: new Set(),
   closedPdfSheets: new Set(),
   maximized: false,
+  // Local AI Vision Trainer
+  visionModels: loadVisionModels(),
+  visionPick: null,
   // Transient tool interaction state
   pts: [],
   anchor: null,
@@ -948,6 +959,54 @@ function handlePointerDown(rawWorld, screenPt, ev) {
   const pt = vp2d.resolvePoint(rawWorld, state.anchor);
   const t = state.tool;
 
+  if (t === 'vision_pick') {
+    const texts = (state.doc?.entities || []).filter((e) => e.type === 'TEXT' && (e.text || '').trim());
+    let nearest = null;
+    let bestD = Infinity;
+    for (const te of texts) {
+      const d = dist(rawWorld, { x: te.x ?? 0, y: te.y ?? 0 });
+      if (d < bestD) {
+        bestD = d;
+        nearest = te;
+      }
+    }
+    if (!nearest || bestD > 120) {
+      toast('Click closer to a text label on the drawing', 'warn');
+      return;
+    }
+    if (!state.visionPick?.keyEnt) {
+      state.visionPick = { keyEnt: nearest };
+      state.selectedIds = new Set([nearest.id]);
+      vp2d.selectedIds = new Set(state.selectedIds);
+      vp2d.requestRender();
+      updatePrompt(`<strong>AI VISION</strong> · Selected "${nearest.text.trim()}" — Click its description (or Right-Click to skip)`);
+    } else {
+      const kEnt = state.visionPick.keyEnt;
+      const dEnt = nearest.id !== kEnt.id ? nearest : null;
+      const model = state.visionModels[0];
+      trainVisionModel(
+        model,
+        {
+          keyText: kEnt.text,
+          descText: dEnt ? dEnt.text : '',
+          layer: kEnt.layer,
+          height: kEnt.height,
+          dx: dEnt ? (dEnt.x ?? 0) - (kEnt.x ?? 0) : 0,
+          dy: dEnt ? (dEnt.y ?? 0) - (kEnt.y ?? 0) : 0,
+          pt: { x: kEnt.x ?? 0, y: kEnt.y ?? 0 },
+        },
+        true,
+        state.doc
+      );
+      saveVisionModels(state.visionModels);
+      state.visionPick = null;
+      setTool('select');
+      toast(`AI trained on "${kEnt.text.trim()}"${dEnt ? ` → "${dEnt.text.trim()}"` : ''}`, 'ok');
+      openVisionTrainer();
+    }
+    return;
+  }
+
   if (t === 'select') {
     const hit = vp2d.pickEntity(rawWorld);
     if (hit) {
@@ -1444,6 +1503,22 @@ function handlePointerUp(_pt, screenPt, ev) {
 }
 
 function handleRightClick() {
+  if (state.tool === 'vision_pick' && state.visionPick?.keyEnt) {
+    const kEnt = state.visionPick.keyEnt;
+    const model = state.visionModels[0];
+    trainVisionModel(
+      model,
+      { keyText: kEnt.text, descText: '', layer: kEnt.layer, height: kEnt.height, dx: 0, dy: 0, pt: { x: kEnt.x ?? 0, y: kEnt.y ?? 0 } },
+      true,
+      state.doc
+    );
+    saveVisionModels(state.visionModels);
+    state.visionPick = null;
+    setTool('select');
+    toast(`AI trained on "${kEnt.text.trim()}"`, 'ok');
+    openVisionTrainer();
+    return;
+  }
   if (state.tool === 'polyline' && state.pts.length >= 2) {
     pushUndo();
     state.doc.entities.push({
@@ -2047,6 +2122,7 @@ function runCommand(raw) {
   if (up === 'SAVE') return saveProjectJSON();
   if (up === 'SAMPLES') return openSamples();
   if (up === 'AI' || up === 'COPILOT' || up === 'ASK') return openAiCopilot();
+  if (up === 'VISION' || up === 'TRAIN' || up === 'TERMINALS') return openVisionTrainer();
   if (up === 'AILAYERS' || up === 'CLASSIFY') return runAiClassifyLayers();
   if (up === 'GUIDE' || up === 'HELP') return openGuide();
   if (up === 'DEL' || up === 'DELETE') return inspectorActions.deleteSelected();
@@ -2099,6 +2175,80 @@ function executeAiAction(action) {
   if (action.startsWith('tool:')) return setTool(action.slice(5));
 }
 
+function openVisionTrainer() {
+  if (!state.visionModels.length) state.visionModels = [createDefaultVisionModel()];
+  const model = state.visionModels[0];
+  openVisionTrainerModal(state.doc, model, {
+    onPickOnCanvas: () => {
+      if (!state.activePageId) {
+        toast('Open a drawing first to pick an example', 'warn');
+        return;
+      }
+      state.visionPick = { keyEnt: null };
+      state.tool = 'vision_pick';
+      updatePrompt('<strong>AI VISION</strong> · Click an example label on the drawing (e.g. a terminal number)');
+      toast('Click an example label on the drawing', 'info');
+    },
+    onTeachFromIds: (keyId, descId) => {
+      const kEnt = state.doc.entities.find((e) => e.id === keyId);
+      const dEnt = descId ? state.doc.entities.find((e) => e.id === descId) : null;
+      if (!kEnt) return;
+      trainVisionModel(
+        model,
+        {
+          keyText: kEnt.text,
+          descText: dEnt ? dEnt.text : '',
+          layer: kEnt.layer,
+          height: kEnt.height,
+          dx: dEnt ? (dEnt.x ?? 0) - (kEnt.x ?? 0) : 0,
+          dy: dEnt ? (dEnt.y ?? 0) - (kEnt.y ?? 0) : 0,
+          pt: { x: kEnt.x ?? 0, y: kEnt.y ?? 0 },
+        },
+        true,
+        state.doc
+      );
+      saveVisionModels(state.visionModels);
+      toast(`AI learned from "${kEnt.text.trim()}"`, 'ok');
+    },
+    onSearch: () => findMatchesWithVisionModel(model, state.doc),
+    onFeedback: (item, isPositive) => {
+      trainVisionModel(model, item, isPositive, state.doc);
+      saveVisionModels(state.visionModels);
+      toast(
+        isPositive
+          ? `✓ Reinforced "${item.keyText}" — AI model v${model.version} updated`
+          : `✕ Rejected "${item.keyText}" — AI model v${model.version} re-trained`,
+        isPositive ? 'ok' : 'info'
+      );
+    },
+    onFocusItem: (item) => {
+      const ids = [item.id];
+      if (item.descId) ids.push(item.descId);
+      state.selectedIds = new Set(ids);
+      vp2d.selectedIds = new Set(ids);
+      vp2d.requestRender();
+      toast(`Highlighted ${item.keyText} → ${item.descText}`, 'info');
+    },
+    onReset: () => {
+      state.visionModels[0] = createDefaultVisionModel(model.name);
+      saveVisionModels(state.visionModels);
+      Object.assign(model, state.visionModels[0]);
+      toast('Reset local AI Vision model', 'info');
+    },
+    onExport: (results) => {
+      if (!results?.length) return toast('No matches to export yet', 'warn');
+      const rows = ['Key,Description,Layer,Confidence,Status'];
+      for (const r of results) {
+        const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        rows.push([esc(r.keyText), esc(r.descText), esc(r.layer), `${r.confidence}%`, r.status].join(','));
+      }
+      const slug = (state.doc.title || 'vision').replace(/[^a-zA-Z0-9_\-]+/g, '_').toLowerCase();
+      downloadBlob(rows.join('\n'), `${slug}_ai_vision_results.csv`, 'text/csv;charset=utf-8');
+      toast(`Exported ${results.length} AI Vision matches to CSV`, 'ok');
+    },
+  });
+}
+
 function openAiCopilot() {
   const report = analyzeDrawingWithAI(state.doc);
   openAiAssistantModal(report, {
@@ -2112,6 +2262,7 @@ function openAiCopilot() {
       toast(`AI: ${match.label}`, 'ok');
       return true;
     },
+    onOpenVision: openVisionTrainer,
     onClassifyLayers: runAiClassifyLayers,
     onOptimize: () => inspectorActions.smartOptimize(),
     onPurge: runPurgeUnused,
@@ -2312,6 +2463,7 @@ function openGuide() {
 function openPalette() {
   openCommandPalette([
     { title: 'Vektrym AI Copilot', desc: 'Drawing diagnostics, smart layer sorting & plain-English commands', keywords: 'ai copilot assistant diagnose smart', key: 'AI', run: () => openAiCopilot() },
+    { title: 'AI Vision Trainer (Train from Examples)', desc: 'Show terminal/tag examples, find all remaining matches & self-train with ✓/✕ feedback', keywords: 'ai vision train terminal numbers descriptions learn', key: 'VISION', run: () => openVisionTrainer() },
     { title: 'AI Smart Classify Layers', desc: 'Automatically sort walls, doors, circles & text into CAD layers', keywords: 'ai layers classify organize sort', key: 'AILAYERS', run: () => runAiClassifyLayers() },
     { title: 'Smart Optimize & Cleanup', desc: 'Remove duplicates, straighten crooked walls & heal micro-gaps', keywords: 'clean fix optimize audit heal', key: 'CLEAN', run: () => inspectorActions.smartOptimize() },
     { title: 'Select Similar Entities', desc: 'Select all objects matching the selected type and layer', keywords: 'select similar batch filter layer', key: 'SS', run: () => selectSimilar() },

@@ -493,6 +493,9 @@ export function openAiAssistantModal(report, callbacks) {
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <button class="btn-primary" id="ai-act-vision" style="grid-column:span 2;justify-content:center;height:34px;">
+          ✦ AI Vision Trainer — Teach from Drawing Examples &amp; Self-Train
+        </button>
         <button class="btn-outline" id="ai-act-layers" style="justify-content:flex-start;padding:8px 10px;height:auto;">
           <span><strong>✦ Auto-Classify Layers</strong><br><span style="font-size:10px;color:var(--text-secondary)">Sort walls, doors, holes, text</span></span>
         </button>
@@ -520,10 +523,152 @@ export function openAiAssistantModal(report, callbacks) {
   askInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submitAsk();
   });
+  backdrop.querySelector('#ai-act-vision').addEventListener('click', () => { close(); callbacks.onOpenVision(); });
   backdrop.querySelector('#ai-act-layers').addEventListener('click', () => { close(); callbacks.onClassifyLayers(); });
   backdrop.querySelector('#ai-act-optimize').addEventListener('click', () => { close(); callbacks.onOptimize(); });
   backdrop.querySelector('#ai-act-purge').addEventListener('click', () => { close(); callbacks.onPurge(); });
   backdrop.querySelector('#ai-act-takeoff').addEventListener('click', () => { close(); callbacks.onTakeoff(); });
   setTimeout(() => askInput.focus(), 20);
 }
+
+/**
+ * Local AI Vision Trainer Modal (Few-Shot Example Picker + Search + ✓/✕ Feedback Self-Training)
+ */
+export function openVisionTrainerModal(doc, model, callbacks) {
+  const textEnts = (doc?.entities || []).filter((e) => e.type === 'TEXT' && (e.text || '').trim());
+  const textOptions = textEnts
+    .slice(0, 120)
+    .map((t) => `<option value="${t.id}">${t.text.trim().slice(0, 48)} (${t.layer || '0'})</option>`)
+    .join('');
+
+  const { backdrop, close } = createModal(
+    'Vektrym AI Vision Trainer (Local)',
+    `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);">
+        <div>
+          <div style="font-size:12px;font-weight:600;color:var(--text-primary);">${model.name}</div>
+          <div id="vt-stats" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-secondary);margin-top:2px;"></div>
+        </div>
+        <button class="btn-outline" id="vt-reset" style="height:26px;padding:0 10px;font-size:11px;">Reset Model</button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);">
+        <div class="section-header"><span>1. Show an Example from the Drawing</span></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button class="btn-primary" id="vt-pick-canvas" style="height:30px;padding:0 12px;">⊕ Pick Example on Drawing</button>
+          <span style="font-size:11px;color:var(--text-secondary);">Click target label (e.g. terminal #), then its description on the canvas</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;align-items:center;margin-top:2px;">
+          <select class="ctrl-select" id="vt-seed-key" title="Pick key text from drawing">
+            <option value="">— Select Key Text (e.g. TB1-01) —</option>
+            ${textOptions}
+          </select>
+          <select class="ctrl-select" id="vt-seed-desc" title="Optional associated description">
+            <option value="">— Optional Description —</option>
+            ${textOptions}
+          </select>
+          <button class="btn-outline" id="vt-add-seed" style="height:28px;padding:0 10px;">+ Teach</button>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <div class="section-header" style="margin:0;"><span>2. AI Predictions &amp; Accuracy Feedback</span></div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn-outline" id="vt-search" style="height:26px;padding:0 10px;font-size:11px;">✦ Search Remaining</button>
+          <button class="btn-outline" id="vt-export" style="height:26px;padding:0 10px;font-size:11px;">Export CSV</button>
+        </div>
+      </div>
+
+      <div id="vt-results" style="max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);"></div>
+    `
+  );
+
+  let currentResults = [];
+
+  const refreshView = () => {
+    const statsEl = backdrop.querySelector('#vt-stats');
+    statsEl.textContent = `Model v${model.version || 1} · ${model.positives.length} verified ✓ · ${model.negatives.length} rejected ✕ · Saved locally`;
+
+    currentResults = callbacks.onSearch();
+    const resEl = backdrop.querySelector('#vt-results');
+
+    if (model.positives.length === 0) {
+      resEl.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:11.5px;">Teach at least 1 example above (click <strong>Pick Example on Drawing</strong> or choose from the dropdown), then AI will find all remaining matches.</div>`;
+      return;
+    }
+    if (currentResults.length === 0) {
+      resEl.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:11.5px;">No matching text entities found on the active sheet. Try adding another example.</div>`;
+      return;
+    }
+
+    resEl.innerHTML = currentResults
+      .map(
+        (r, idx) => `
+        <div class="vt-row" data-vt-idx="${idx}" style="display:grid;grid-template-columns:1fr 1.4fr 64px 72px;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--border);font-size:11.5px;cursor:pointer;">
+          <strong style="font-family:var(--font-mono);color:${r.status === 'verified' ? 'var(--emerald)' : 'var(--text-primary)'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.keyText}">${r.keyText}</strong>
+          <span style="color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.descText}">${r.descText}</span>
+          <span style="font-family:var(--font-mono);font-size:10.5px;color:${r.confidence >= 80 ? 'var(--emerald)' : r.confidence >= 55 ? 'var(--accent)' : 'var(--brass)'};text-align:right;">${r.status === 'verified' ? '✓ 100%' : `${r.confidence}%`}</span>
+          <span style="display:flex;justify-content:flex-end;gap:4px;">
+            <button class="tab-win-btn" data-vt-ok="${idx}" title="Accurate — train AI (+)" style="color:var(--emerald);font-weight:700;">✓</button>
+            <button class="tab-win-btn close" data-vt-bad="${idx}" title="Wrong — train AI (−)" style="color:var(--coral);font-weight:700;">✕</button>
+          </span>
+        </div>
+      `
+      )
+      .join('');
+
+    resEl.querySelectorAll('[data-vt-idx]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        const item = currentResults[Number(row.dataset.vtIdx)];
+        if (item) callbacks.onFocusItem(item);
+      });
+    });
+    resEl.querySelectorAll('[data-vt-ok]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const item = currentResults[Number(btn.dataset.vtOk)];
+        if (item) {
+          callbacks.onFeedback(item, true);
+          refreshView();
+        }
+      });
+    });
+    resEl.querySelectorAll('[data-vt-bad]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const item = currentResults[Number(btn.dataset.vtBad)];
+        if (item) {
+          callbacks.onFeedback(item, false);
+          refreshView();
+        }
+      });
+    });
+  };
+
+  backdrop.querySelector('#vt-pick-canvas').addEventListener('click', () => {
+    close();
+    callbacks.onPickOnCanvas();
+  });
+
+  backdrop.querySelector('#vt-add-seed').addEventListener('click', () => {
+    const keyId = backdrop.querySelector('#vt-seed-key').value;
+    const descId = backdrop.querySelector('#vt-seed-desc').value;
+    if (!keyId) return;
+    callbacks.onTeachFromIds(keyId, descId || null);
+    refreshView();
+  });
+
+  backdrop.querySelector('#vt-search').addEventListener('click', refreshView);
+  backdrop.querySelector('#vt-reset').addEventListener('click', () => {
+    callbacks.onReset();
+    refreshView();
+  });
+  backdrop.querySelector('#vt-export').addEventListener('click', () => {
+    callbacks.onExport(currentResults);
+  });
+
+  refreshView();
+}
+
 
