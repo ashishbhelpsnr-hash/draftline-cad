@@ -47,7 +47,7 @@ export class Viewport2D {
     this.pdfOpacity = 0.48;
     this.showGrid = true;
     this.showLineweights = true;
-    this.showZones = true;
+    this.showZones = false;
     this.osnap = true;
     this.ortho = false;
     this.polar = false;

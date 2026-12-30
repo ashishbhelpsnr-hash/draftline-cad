@@ -293,7 +293,7 @@ app.innerHTML = `
         <button class="status-toggle" id="tog-polar" title="Polar 45° Tracking">POLAR</button>
         <button class="status-toggle on" id="tog-grid" title="Display Grid">GRID</button>
         <button class="status-toggle on" id="tog-lwt" title="Display Lineweights">LWT</button>
-        <button class="status-toggle on" id="tog-zones" title="Show Detected Room / Zone Areas">ZONES</button>
+        <button class="status-toggle" id="tog-zones" title="Show Detected Room / Zone Areas">ZONES</button>
         <select class="unit-select" id="unit-select" title="Drawing Units">
           <option value="mm">mm</option>
           <option value="cm">cm</option>
