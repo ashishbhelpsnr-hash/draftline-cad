@@ -343,6 +343,7 @@ export function reconstructDrawing(rawEntities, options = {}, existingLayers = [
 
   // Clean temporary fields
   for (const e of allEntities) {
+    if (e.sourceKind === 'shx-annot') e.hiddenOverlay = true;
     delete e.ocgLayer;
     delete e.isHatchHint;
     delete e.sourceKind;
