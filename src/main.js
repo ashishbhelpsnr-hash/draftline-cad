@@ -25,6 +25,7 @@ import {
   analyzeDrawingWithAI,
   autoClassifyLayersWithAI,
   interpretNaturalCommand,
+  askAcrossAllPages,
 } from './core/aiEngine.js';
 import {
   loadVisionModels,
@@ -2249,18 +2250,101 @@ function openVisionTrainer() {
   });
 }
 
+async function collectAllPageDocs() {
+  saveActivePageSnapshot();
+  const pageDocs = [];
+  for (const tab of state.pages) {
+    if (tab.pdfDoc && (tab.doc?.pageCount || 1) > 1) {
+      const count = tab.doc.pageCount || tab.pdfDoc.numPages || 1;
+      tab.sheetDocs = tab.sheetDocs || {};
+      const activeSheet = tab.doc.activePage || 1;
+      tab.sheetDocs[activeSheet] = tab.doc;
+      for (let p = 1; p <= count; p++) {
+        if (tab.closedPdfSheets?.has(p)) continue;
+        let sDoc = tab.sheetDocs[p];
+        if (!sDoc) {
+          const parsed = await parsePdfPage(tab.pdfDoc, p, 1.0);
+          const scale = tab.pageScales?.[p - 1] ?? tab.reconOpts?.scaleFactor ?? 1;
+          const res = reconstructDrawing(
+            parsed.rawEntities,
+            { ...(tab.reconOpts || DEFAULT_RECON_OPTIONS), scaleFactor: scale },
+            [],
+            parsed.hasOCGLayers,
+            parsed.extractionMode
+          );
+          sDoc = {
+            ...createEmptyDocument(`${tab.title} P${p}`),
+            unit: tab.doc.unit,
+            layers: res.layers,
+            entities: res.entities,
+            zones: res.zones || [],
+            scaleFactor: scale,
+          };
+          tab.sheetDocs[p] = sDoc;
+        }
+        pageDocs.push({
+          tabId: tab.id,
+          sheetNum: p,
+          pageLabel: state.pages.length > 1 ? `${tab.title.slice(0, 8)} P${p}` : `P${p}`,
+          doc: sDoc,
+        });
+      }
+    } else if (tab.doc) {
+      pageDocs.push({
+        tabId: tab.id,
+        sheetNum: 1,
+        pageLabel: tab.title.slice(0, 12),
+        doc: tab.doc,
+      });
+    }
+  }
+  return pageDocs;
+}
+
 function openAiCopilot() {
   const report = analyzeDrawingWithAI(state.doc);
   openAiAssistantModal(report, {
-    onAsk: (q) => {
+    onTryCommand: (q) => {
+      // Only treat as a direct command if it doesn't look like a multi-page data question
+      const isDataQuestion = /\b(find|where|which|what|list|all|across|pages|sheets|rooms|terminals|circles|holes|count|how many|summarize|search)\b/i.test(q);
+      if (isDataQuestion) return false;
       const match = interpretNaturalCommand(q);
-      if (!match) {
-        toast(`AI couldn't match "${q}" — try "organize layers", "show in 3d", "clean lines", or "export dxf"`, 'warn');
-        return false;
-      }
+      if (!match) return false;
       executeAiAction(match.action);
       toast(`AI: ${match.label}`, 'ok');
       return true;
+    },
+    onAskAllPages: async (q) => {
+      const pageDocs = await collectAllPageDocs();
+      const model = state.visionModels?.[0];
+      const matcher = model?.positives?.length
+        ? (d) => findMatchesWithVisionModel(model, d)
+        : null;
+      return askAcrossAllPages(q, pageDocs, matcher);
+    },
+    onJumpToMatch: async (item) => {
+      if (item.tabId && state.activePageId !== item.tabId) {
+        activatePageTab(item.tabId);
+      }
+      if (state.pdfDoc && item.sheetNum && state.doc.activePage !== item.sheetNum) {
+        await loadPdfSheet(item.sheetNum);
+      }
+      if (item.entityId) {
+        state.selectedIds = new Set([item.entityId]);
+        vp2d.selectedIds = new Set([item.entityId]);
+        vp2d.requestRender();
+      }
+      toast(`Jumped to ${item.pageLabel}: ${item.primary}`, 'ok');
+    },
+    onExportQa: (matches) => {
+      if (!matches?.length) return toast('No Q&A results to export yet', 'warn');
+      const rows = ['Page,Item,Details,Layer'];
+      for (const m of matches) {
+        const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        rows.push([esc(m.pageLabel), esc(m.primary), esc(m.secondary), esc(m.layer)].join(','));
+      }
+      downloadBlob(rows.join('\n'), 'vektrym_ai_search_results.csv', 'text/csv;charset=utf-8');
+      toast(`Exported ${matches.length} results to CSV`, 'ok');
     },
     onOpenVision: openVisionTrainer,
     onClassifyLayers: runAiClassifyLayers,

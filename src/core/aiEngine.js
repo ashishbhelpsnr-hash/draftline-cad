@@ -164,3 +164,183 @@ export function interpretNaturalCommand(rawQuery) {
 
   return null;
 }
+
+const STOP_WORDS = new Set([
+  'the', 'a', 'an', 'is', 'are', 'was', 'were', 'what', 'which', 'where', 'who', 'how',
+  'many', 'much', 'all', 'every', 'any', 'find', 'search', 'look', 'for', 'give', 'me',
+  'show', 'list', 'get', 'tell', 'about', 'in', 'on', 'at', 'of', 'to', 'from', 'with',
+  'and', 'or', 'across', 'pages', 'page', 'sheets', 'sheet', 'drawing', 'drawings',
+  'associated', 'their', 'please', 'can', 'you', 'i', 'want', 'need', 'data', 'info',
+]);
+
+function extractQueryTerms(raw) {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\-_.:/\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+}
+
+function findNearestCompanionText(target, allTexts) {
+  let best = null;
+  let bestScore = Infinity;
+  const tx = target.x ?? 0;
+  const ty = target.y ?? 0;
+  for (const cand of allTexts) {
+    if (cand.id === target.id) continue;
+    const cx = cand.x ?? 0;
+    const cy = cand.y ?? 0;
+    const dx = cx - tx;
+    const dy = cy - ty;
+    const d = Math.hypot(dx, dy);
+    if (d > 220) continue;
+    // Slight preference for text to the right or directly below
+    const dirBonus = (dx > 0 && Math.abs(dy) < 24) || (dy > 0 && Math.abs(dx) < 24) ? 0.75 : 1.0;
+    const score = d * dirBonus;
+    if (score < bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return best ? best.text.trim() : '';
+}
+
+/**
+ * Sift through all sheets/pages and answer a plain-English question with structured data.
+ * @param {string} question
+ * @param {Array<{tabId:string, sheetNum:number, pageLabel:string, doc:object}>} pageDocs
+ * @param {Function|null} visionMatcher optional (doc) => matches[]
+ */
+export function askAcrossAllPages(question, pageDocs, visionMatcher = null) {
+  const q = (question || '').trim();
+  const ql = q.toLowerCase();
+  const terms = extractQueryTerms(q);
+  const matches = [];
+  const perPageCounts = new Map();
+
+  const wantsRooms = /\b(room|rooms|zone|zones|area|areas|floor\s*plan|space|spaces)\b/.test(ql);
+  const wantsTerminals = /\b(terminal|terminals|tb\d*|wire|wires|tag|tags|pin|pins|breaker|relay)\b/.test(ql);
+  const wantsCircles = /\b(circle|circles|hole|holes|bolt|bolts|arc|arcs)\b/.test(ql);
+  const wantsSummary = /\b(summary|overview|how many|count|total|totals|everything|all text|all labels)\b/.test(ql);
+
+  for (const entry of pageDocs) {
+    const doc = entry.doc;
+    if (!doc) continue;
+    const ents = doc.entities || [];
+    const texts = ents.filter((e) => e.type === 'TEXT' && (e.text || '').trim());
+    let pageHits = 0;
+
+    // 1. If Vision model is trained and user asks about terminals/trained items
+    if (wantsTerminals && visionMatcher) {
+      const vHits = visionMatcher(doc) || [];
+      for (const vh of vHits) {
+        matches.push({
+          tabId: entry.tabId,
+          sheetNum: entry.sheetNum,
+          pageLabel: entry.pageLabel,
+          primary: vh.keyText,
+          secondary: vh.descText && vh.descText !== '—' ? vh.descText : `Layer ${vh.layer}`,
+          layer: vh.layer,
+          entityId: vh.id,
+          badge: `${vh.confidence}%`,
+        });
+        pageHits++;
+      }
+    }
+
+    // 2. Room / Zone Area queries
+    if (wantsRooms && doc.zones?.length) {
+      const u = UNITS[doc.unit] || UNITS.mm;
+      for (const z of doc.zones) {
+        const areaVal = (z.area * u.areaScale).toFixed(1);
+        matches.push({
+          tabId: entry.tabId,
+          sheetNum: entry.sheetNum,
+          pageLabel: entry.pageLabel,
+          primary: `Zone / Room (${areaVal} ${u.areaUnit})`,
+          secondary: z.label || `${z.points?.length || 4}-sided closed loop`,
+          layer: z.layer || 'A-AREA',
+          entityId: null,
+          badge: `${areaVal} ${u.areaUnit}`,
+        });
+        pageHits++;
+      }
+    }
+
+    // 3. Circle / Hole queries
+    if (wantsCircles) {
+      const u = UNITS[doc.unit] || UNITS.mm;
+      const factor = (doc.scaleFactor || 1) / u.factor;
+      const circles = ents.filter((e) => e.type === 'CIRCLE');
+      if (circles.length > 0) {
+        const radii = circles.slice(0, 5).map((c) => `Ø${(2 * (c.r || 0) * factor).toFixed(1)}`).join(', ');
+        matches.push({
+          tabId: entry.tabId,
+          sheetNum: entry.sheetNum,
+          pageLabel: entry.pageLabel,
+          primary: `${circles.length} Circles / Holes`,
+          secondary: `Sample diameters (${u.label}): ${radii}${circles.length > 5 ? '…' : ''}`,
+          layer: circles[0].layer || '0',
+          entityId: circles[0].id,
+          badge: `${circles.length}×`,
+        });
+        pageHits++;
+      }
+    }
+
+    // 4. Plain-English keyword search across all text labels + layers + companion descriptions
+    if (terms.length > 0 && !(wantsTerminals && pageHits > 0)) {
+      for (const te of texts) {
+        const txt = te.text.trim();
+        const txtLow = txt.toLowerCase();
+        const layerLow = (te.layer || '').toLowerCase();
+        const companion = findNearestCompanionText(te, texts);
+        const compLow = companion.toLowerCase();
+
+        const matchedTerm = terms.some(
+          (term) => txtLow.includes(term) || layerLow.includes(term) || compLow.includes(term)
+        );
+        if (matchedTerm) {
+          matches.push({
+            tabId: entry.tabId,
+            sheetNum: entry.sheetNum,
+            pageLabel: entry.pageLabel,
+            primary: txt,
+            secondary: companion || `Layer ${te.layer || '0'}`,
+            layer: te.layer || '0',
+            entityId: te.id,
+            badge: te.layer || '0',
+          });
+          pageHits++;
+        }
+      }
+    }
+
+    // 5. General summary / fallback if asking "summarize" or "all labels"
+    if ((wantsSummary || (terms.length === 0 && !wantsRooms && !wantsCircles && !wantsTerminals)) && pageHits === 0) {
+      const report = analyzeDrawingWithAI(doc);
+      matches.push({
+        tabId: entry.tabId,
+        sheetNum: entry.sheetNum,
+        pageLabel: entry.pageLabel,
+        primary: `${report.discipline} (${report.counts.total} objects)`,
+        secondary: `${report.counts.lines} lines, ${report.counts.circles} circles, ${report.counts.texts} labels · ${report.layerCount} layers`,
+        layer: 'SUMMARY',
+        entityId: null,
+        badge: `${report.counts.texts} txt`,
+      });
+      pageHits++;
+    }
+
+    if (pageHits > 0) perPageCounts.set(entry.pageLabel, pageHits);
+  }
+
+  const pageBreakdown = [...perPageCounts.entries()].map(([lbl, cnt]) => `${lbl}: ${cnt}`).join(' · ');
+  const answer =
+    matches.length === 0
+      ? `Searched ${pageDocs.length} page${pageDocs.length === 1 ? '' : 's'} — no matching data found for "${q}". Try keywords from your drawing, "rooms", "circles", or train AI Vision on a sample first.`
+      : `Sifted through ${pageDocs.length} page${pageDocs.length === 1 ? '' : 's'} and found ${matches.length} relevant item${matches.length === 1 ? '' : 's'}${pageBreakdown ? ` (${pageBreakdown})` : ''}.`;
+
+  return { answer, matches, pageCount: pageDocs.length };
+}
+

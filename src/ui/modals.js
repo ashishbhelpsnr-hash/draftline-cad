@@ -480,10 +480,17 @@ export function openAiAssistantModal(report, callbacks) {
       </div>
 
       <div style="display:flex;flex-direction:column;gap:6px;">
-        <div class="section-header"><span>Ask AI (Plain English Command)</span></div>
+        <div class="section-header"><span>Ask AI Across All Pages (Plain English)</span></div>
         <div style="display:flex;gap:6px;">
-          <input class="ctrl-input" id="ai-ask-input" type="text" placeholder="e.g. 'organize layers', 'show in 3d', 'clean crooked lines', 'export dxf'..." style="flex:1;height:32px;padding:0 10px;" />
-          <button class="btn-primary" id="ai-ask-run" style="height:32px;padding:0 14px;">Run</button>
+          <input class="ctrl-input" id="ai-ask-input" type="text" placeholder="e.g. 'find all rooms', 'where is living salon', 'list terminals', 'how many circles'..." style="flex:1;height:32px;padding:0 10px;" />
+          <button class="btn-primary" id="ai-ask-run" style="height:32px;padding:0 14px;">Ask AI</button>
+        </div>
+        <div id="ai-qa-wrap" style="display:none;flex-direction:column;gap:6px;margin-top:2px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:var(--radius-xs);background:rgba(72,169,230,0.10);border:1px solid rgba(72,169,230,0.28);font-size:11.5px;">
+            <span id="ai-qa-answer" style="color:var(--text-primary);"></span>
+            <button class="btn-outline" id="ai-qa-export" style="height:24px;padding:0 8px;font-size:10.5px;flex-shrink:0;">Export CSV</button>
+          </div>
+          <div id="ai-qa-results" style="max-height:175px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);"></div>
         </div>
       </div>
 
@@ -513,12 +520,58 @@ export function openAiAssistantModal(report, callbacks) {
   );
 
   const askInput = backdrop.querySelector('#ai-ask-input');
-  const submitAsk = () => {
+  const qaWrap = backdrop.querySelector('#ai-qa-wrap');
+  const qaAnswer = backdrop.querySelector('#ai-qa-answer');
+  const qaResults = backdrop.querySelector('#ai-qa-results');
+  let lastMatches = [];
+
+  const submitAsk = async () => {
     const q = askInput.value.trim();
     if (!q) return;
-    const ok = callbacks.onAsk(q);
-    if (ok) close();
+    // Check if it's a pure UI/tool command first
+    if (callbacks.onTryCommand && callbacks.onTryCommand(q)) {
+      close();
+      return;
+    }
+    qaWrap.style.display = 'flex';
+    qaAnswer.textContent = 'Sifting through all pages…';
+    qaResults.innerHTML = '';
+
+    const res = await callbacks.onAskAllPages(q);
+    lastMatches = res.matches || [];
+    qaAnswer.textContent = res.answer;
+
+    if (lastMatches.length === 0) {
+      qaResults.innerHTML = `<div style="padding:10px;font-size:11px;color:var(--text-secondary);text-align:center;">No matching entries across ${res.pageCount} page(s).</div>`;
+      return;
+    }
+
+    qaResults.innerHTML = lastMatches
+      .map(
+        (m, idx) => `
+        <div class="qa-row" data-qa-idx="${idx}" style="display:grid;grid-template-columns:64px 1fr 1.2fr auto;gap:8px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--border);font-size:11px;cursor:pointer;" title="Click to jump to ${m.pageLabel}">
+          <span class="page-tab-badge" style="text-align:center;">${m.pageLabel}</span>
+          <strong style="font-family:var(--font-mono);color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${m.primary}</strong>
+          <span style="color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${m.secondary}</span>
+          <span style="font-family:var(--font-mono);font-size:10px;color:var(--accent);">Go →</span>
+        </div>`
+      )
+      .join('');
+
+    qaResults.querySelectorAll('[data-qa-idx]').forEach((row) => {
+      row.addEventListener('click', () => {
+        const item = lastMatches[Number(row.dataset.qaIdx)];
+        if (item) {
+          close();
+          callbacks.onJumpToMatch(item);
+        }
+      });
+    });
   };
+
+  backdrop.querySelector('#ai-qa-export').addEventListener('click', () => {
+    callbacks.onExportQa(lastMatches);
+  });
   backdrop.querySelector('#ai-ask-run').addEventListener('click', submitAsk);
   askInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submitAsk();
