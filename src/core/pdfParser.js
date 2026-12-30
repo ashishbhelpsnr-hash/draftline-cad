@@ -502,6 +502,42 @@ export async function parsePdfPage(pdfDoc, pageNum = 1, renderScale = 2.0) {
     // ignore text extraction issues
   }
 
+  // Extract AutoCAD SHX Text annotations (exported by AutoCAD DWG-to-PDF as PDF comments/annotations)
+  try {
+    const annots = await page.getAnnotations();
+    for (const a of annots || []) {
+      const str = (a.contentsObj?.str || a.contents || '').trim();
+      if (!str) continue;
+      const rect = a.rect;
+      if (!rect || rect.length < 4) continue;
+      const ax = rect[0];
+      const ay = (rect[1] + rect[3]) * 0.5;
+      const pos = toCadRaw(ax, ay);
+      const height = Math.max(6, Math.abs(rect[3] - rect[1]) * 0.72);
+      const dup = rawEntities.some(
+        (e) =>
+          e.type === 'TEXT' &&
+          Math.hypot(e.x - pos.x, e.y - pos.y) < 12 &&
+          e.text.toUpperCase() === str.toUpperCase()
+      );
+      if (dup) continue;
+      rawEntities.push({
+        type: 'TEXT',
+        text: str,
+        x: pos.x,
+        y: pos.y,
+        height,
+        rotation: 0,
+        color: '#D8C79B',
+        lineweight: 0.15,
+        ocgLayer: hasOCGLayers ? 'A-ANNO-SHX' : null,
+        sourceKind: 'shx-annot',
+      });
+    }
+  } catch {
+    // ignore annotation extraction issues
+  }
+
   // Also run Raster-to-Vector fallback automatically if PDF has zero/few vectors and contains an image!
   let extractionMode = 'VECTOR';
   const vectorCount = rawEntities.filter((e) => e.type === 'PATH').length;

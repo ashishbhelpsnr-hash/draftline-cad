@@ -317,18 +317,33 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
   const lineTokens = allTokens.filter(
     (t) =>
       !excludeIds.has(t.id) &&
-      Math.abs(t.y - ay) <= Math.max(8, lh * 0.9) &&
+      Math.abs(t.y - ay) <= 5 &&
       t.x >= ax - 40 &&
       t.x <= ax + 240
   );
   lineTokens.sort((a, b) => a.x - b.x);
 
-  const lines = [lineTokens];
+  const lines = [];
+  // Check if anchor is line 2 (e.g. "OFF/ON CMD") with a tightly-paired header line 6-16pt directly above
+  const above = allTokens.filter(
+    (t) =>
+      !excludeIds.has(t.id) &&
+      t.y - ay > 5 &&
+      t.y - ay <= 16 &&
+      Math.abs(t.x - ax) <= 35
+  );
+  if (above.length) {
+    above.sort((a, b) => a.x - b.x);
+    lines.push(above);
+  }
+
+  lines.push(lineTokens);
+
   // Check at most 1 wrapped continuation line directly below (decreasing Y in CAD coords)
   const below = allTokens.filter(
     (t) =>
       !excludeIds.has(t.id) &&
-      ay - t.y > lh * 0.85 &&
+      ay - t.y > 5 &&
       ay - t.y <= 25 &&
       t.x >= ax - 40 &&
       t.x <= ax + 240
@@ -348,11 +363,13 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
 function isTitleBlockBoilerplate(str, x, y, pageW, pageH) {
   const ph = pageH || 842;
   const pw = pageW || 1191;
+  const s = str.trim();
   // CAD coords: y=0 is bottom (title block), y=pageH is top (border header)
   if (y < ph * 0.165) return true;
   if (y > ph - 36 || x < 55 || x > pw * 0.95) return true;
-  return /^(DIMENSIONS|ARE|IN|mm\)|FIRST|ANGLE|PROJECTION|DRG\.|SHEET|SHEETS|BHARAT|HEAVY|ELECTRICALS|LIMITED\.?|ELECTRONICS|DIVISION,?|BANGALORE|APPROVED|CHECKED|DRAWN|DATE|SIGN|NAME|TITLE:|SIZE|A3|COPYRIGHT|REV\.?|ALTERED|LIST|OF|TERMINALS|=RP-TBOP1)$/i.test(
-    str.trim()
+  if (/^\(\d+_\d+\)$/.test(s)) return true; // Sheet cross-references like (2_01), (2_02)
+  return /^(DIMENSIONS|ARE|IN|mm\)|FIRST|ANGLE|PROJECTION|DRG\.|SHEET|SHEETS|BHARAT|HEAVY|ELECTRICALS|LIMITED\.?|ELECTRONICS|DIVISION,?|BANGALORE|APPROVED|CHECKED|DRAWN|DATE|SIGN|NAME|TITLE:|SIZE|A3|COPYRIGHT|REV\.?|ALTERED|LIST|OF|TERMINALS|=RP-TBOP1|SHT\.?REF\.?|EXTERNAL|PARTICULARS|TB)$/i.test(
+    s
   );
 }
 

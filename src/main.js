@@ -287,9 +287,9 @@ app.innerHTML = `
             <div class="welcome-footer">
               <span>Supports AutoCAD .DXF, .PDF, .SVG, and .vektrym.json</span>
               <span style="display:inline-flex;align-items:center;gap:8px;">
-                <a href="https://github.com/ashishbhelpsnr-hash/draftline-cad/releases/latest" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-weight:500;">⬇ Windows .exe (GitHub)</a>
+                <a href="/Vektrym-Portable-App.zip" download="Vektrym-Portable-App.zip" style="color:var(--accent);text-decoration:none;font-weight:500;">⬇ Download Portable App (.zip)</a>
                 <span>·</span>
-                <a href="https://github.com/ashishbhelpsnr-hash/draftline-cad/actions" target="_blank" rel="noopener" style="color:var(--emerald);text-decoration:none;font-weight:500;">⬇ Build Artifacts</a>
+                <a href="https://github.com/ashishbhelpsnr-hash/draftline-cad/releases/latest" target="_blank" rel="noopener" style="color:var(--emerald);text-decoration:none;font-weight:500;">⬇ Windows .exe (GitHub)</a>
               </span>
             </div>
           </div>
