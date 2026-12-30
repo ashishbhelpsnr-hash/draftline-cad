@@ -632,12 +632,12 @@ export function openVisionTrainerModal(doc, model, callbacks) {
           ${pageCount > 1 ? `<button class="btn-outline" id="vt-ocr-all" style="height:28px;padding:0 10px;font-size:11px;color:var(--brass);" title="Scan all ${pageCount} sheets and cache results">✦ Scan All (${pageCount})</button>` : ''}
         </div>
         <div id="vt-progress" style="display:none;font-family:var(--font-mono);font-size:10.5px;color:var(--accent);"></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;align-items:center;">
-          <select class="ctrl-select" id="vt-seed-key" title="Pick key text from drawing">
+        <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:6px;align-items:center;">
+          <select class="ctrl-select" id="vt-seed-key" title="Pick key text from drawing" style="min-width:0;width:100%;">
             <option value="">— Select Terminal / Key —</option>
             ${textOptions}
           </select>
-          <select class="ctrl-select" id="vt-seed-desc" title="Optional associated description">
+          <select class="ctrl-select" id="vt-seed-desc" title="Optional associated description" style="min-width:0;width:100%;">
             <option value="">— Optional Description —</option>
             ${textOptions}
           </select>
