@@ -79,15 +79,16 @@ export async function runSheetOcr(canvas, pageWidth, pageHeight) {
   if (!canvas) return [];
   const worker = await getOcrWorker();
   const { data } = await worker.recognize(canvas);
+  const ph = pageHeight || canvas.height;
   const scaleX = (pageWidth || canvas.width) / canvas.width;
-  const scaleY = (pageHeight || canvas.height) / canvas.height;
+  const scaleY = ph / canvas.height;
   const words = [];
   for (const w of data?.words || []) {
     const txt = (w.text || '').trim();
     if (!txt || (w.confidence || 0) < 35) continue;
     const bx = w.bbox || {};
     const x = ((bx.x0 ?? 0) + (bx.x1 ?? 0)) * 0.5 * scaleX;
-    const y = ((bx.y0 ?? 0) + (bx.y1 ?? 0)) * 0.5 * scaleY;
+    const y = ph - ((bx.y0 ?? 0) + (bx.y1 ?? 0)) * 0.5 * scaleY;
     const h = Math.max(6, ((bx.y1 ?? 10) - (bx.y0 ?? 0)) * scaleY);
     words.push({
       id: `ocr_${words.length}`,
@@ -315,25 +316,24 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
   const lineTokens = allTokens.filter(
     (t) =>
       !excludeIds.has(t.id) &&
-      Math.abs(t.y - ay) <= lh * 1.4 &&
-      Math.abs(t.x - ax) <= 180
+      Math.abs(t.y - ay) <= Math.max(8, lh * 0.9) &&
+      t.x >= ax - 40 &&
+      t.x <= ax + 240
   );
   lineTokens.sort((a, b) => a.x - b.x);
 
   const lines = [lineTokens];
-  // Check 1-2 lines directly below
-  for (let row = 1; row <= 2; row++) {
-    const below = allTokens.filter(
-      (t) =>
-        !excludeIds.has(t.id) &&
-        t.y - ay > lh * (row * 0.9) &&
-        t.y - ay <= lh * (row * 2.1) &&
-        Math.abs(t.x - ax) <= 140
-    );
-    if (below.length) {
-      below.sort((a, b) => a.x - b.x);
-      lines.push(below);
-    }
+  // Check at most 1 wrapped continuation line directly below (decreasing Y in CAD coords)
+  const below = allTokens.filter(
+    (t) =>
+      !excludeIds.has(t.id) &&
+      ay - t.y > lh * 0.85 &&
+      ay - t.y <= Math.min(20, lh * 1.65) &&
+      Math.abs(t.x - ax) <= 45
+  );
+  if (below.length) {
+    below.sort((a, b) => a.x - b.x);
+    lines.push(below);
   }
   return lines
     .flat()
@@ -344,10 +344,13 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
 }
 
 function isTitleBlockBoilerplate(str, x, y, pageW, pageH) {
-  if (y > (pageH || 842) * 0.84) return true;
-  if (y < 42 || x < 55 || x > (pageW || 1191) * 0.95) return true;
-  return /^(DIMENSIONS|ARE|IN|mm\)|FIRST|ANGLE|PROJECTION|DRG\.|SHEET|SHEETS|BHARAT|HEAVY|ELECTRICALS|LIMITED|BANGALORE|APPROVED|CHECKED|DRAWN|DATE|SIGN|NAME|TITLE:|SIZE|A3|COPYRIGHT)$/i.test(
-    str
+  const ph = pageH || 842;
+  const pw = pageW || 1191;
+  // CAD coords: y=0 is bottom (title block), y=pageH is top (border header)
+  if (y < ph * 0.165) return true;
+  if (y > ph - 36 || x < 55 || x > pw * 0.95) return true;
+  return /^(DIMENSIONS|ARE|IN|mm\)|FIRST|ANGLE|PROJECTION|DRG\.|SHEET|SHEETS|BHARAT|HEAVY|ELECTRICALS|LIMITED\.?|ELECTRONICS|DIVISION,?|BANGALORE|APPROVED|CHECKED|DRAWN|DATE|SIGN|NAME|TITLE:|SIZE|A3|COPYRIGHT|REV\.?|ALTERED|LIST|OF|TERMINALS|=RP-TBOP1)$/i.test(
+    str.trim()
   );
 }
 
@@ -364,10 +367,11 @@ function looksLikeTerminalPin(str) {
  */
 export async function ocrRegionAroundPoint(canvas, worldPt, pageWidth, pageHeight, boxW = 220, boxH = 70) {
   if (!canvas || !worldPt) return '';
+  const ph = pageHeight || canvas.height;
   const sx = canvas.width / (pageWidth || canvas.width);
-  const sy = canvas.height / (pageHeight || canvas.height);
+  const sy = canvas.height / ph;
   const cx = worldPt.x * sx;
-  const cy = worldPt.y * sy;
+  const cy = (ph - worldPt.y) * sy;
   const rw = Math.round(boxW * sx);
   const rh = Math.round(boxH * sy);
   const x0 = Math.max(0, Math.round(cx - rw * 0.5));
@@ -512,18 +516,22 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
     if (seenKeys.has(`${sheetNum}:${fullKey}`)) continue;
     seenKeys.add(`${sheetNum}:${fullKey}`);
 
-    // Find best non-terminal description token using learned (avgDx, avgDy) spatial vector when available
+    // Find best non-terminal description token using learned (avgDx, avgDy) spatial vector when available,
+    // constrained to the local row/neighborhood so blank terminals don't steal distant rows or other columns.
     const nonTermTokens = allTokens.filter(
       (c) => !terminalIds.has(c.id) && !isTitleBlockBoilerplate(c.text, c.x, c.y, pageW, pageH) && c.text.length >= 2
     );
     let bestDescTok = null;
     let bestErr = Infinity;
-    const maxR = Math.max(550, pageW * 0.5);
     for (const c of nonTermTokens) {
       const cdx = c.x - tok.x;
       const cdy = c.y - tok.y;
       const d = Math.hypot(cdx, cdy);
-      if (d > maxR) continue;
+      if (avgDx != null && avgDy != null) {
+        if (Math.abs(cdy - avgDy) > 18 || Math.abs(cdx - avgDx) > 135) continue;
+      } else {
+        if (Math.abs(cdy) > 16 || cdx < -150 || d > 240) continue;
+      }
       const hasWord = /[A-Za-z]{3,}/.test(c.text);
       const wordBonus = hasWord ? -28 : 18;
       const err =
