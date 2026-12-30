@@ -330,7 +330,8 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
       !excludeIds.has(t.id) &&
       t.y - ay > 5 &&
       t.y - ay <= 16 &&
-      Math.abs(t.x - ax) <= 35
+      t.x >= ax - 40 &&
+      t.x <= ax + 240
   );
   if (above.length) {
     above.sort((a, b) => a.x - b.x);
