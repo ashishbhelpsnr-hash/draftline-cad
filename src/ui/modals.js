@@ -708,16 +708,29 @@ export function openVisionTrainerModal(doc, model, callbacks) {
       return;
     }
 
-    resEl.innerHTML = visible
+    const descOptionsHtml = Array.from(
+      new Set([
+        ...textEnts.map((t) => t.text.trim()),
+        ...ocrWords.map((w) => w.text.trim()),
+      ])
+    )
+      .filter((s) => s.length >= 2)
+      .slice(0, 250)
+      .map((s) => `<option value="${s.replace(/"/g, '&quot;')}"></option>`)
+      .join('');
+
+    resEl.innerHTML =
+      `<datalist id="vt-desc-list">${descOptionsHtml}</datalist>` +
+      visible
       .map((r) => {
         const idx = currentResults.indexOf(r);
         if (editingIdx === idx) {
           return `
-            <div class="vt-row" style="display:grid;grid-template-columns:110px 1fr auto;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border);background:var(--bg-active);">
+            <div class="vt-row" style="display:grid;grid-template-columns:105px 1fr auto;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border);background:var(--bg-active);">
               <input class="ctrl-input mono" id="vt-edit-key" value="${r.keyText}" style="height:24px;padding:0 6px;font-size:11px;" />
-              <input class="ctrl-input" id="vt-edit-desc" value="${r.descText}" style="height:24px;padding:0 6px;font-size:11px;" />
+              <input class="ctrl-input" id="vt-edit-desc" list="vt-desc-list" value="${r.descText}" placeholder="Type or pick correct description…" style="height:24px;padding:0 6px;font-size:11px;" />
               <span style="display:flex;gap:4px;">
-                <button class="btn-primary" id="vt-edit-save" style="height:24px;padding:0 8px;font-size:10.5px;">Save</button>
+                <button class="btn-primary" id="vt-edit-save" style="height:24px;padding:0 8px;font-size:10.5px;" title="Save and teach AI where descriptions are located">Save &amp; Teach</button>
                 <button class="btn-outline" id="vt-edit-cancel" style="height:24px;padding:0 7px;font-size:10.5px;">Esc</button>
               </span>
             </div>`;
@@ -738,18 +751,29 @@ export function openVisionTrainerModal(doc, model, callbacks) {
       .join('');
 
     if (editingIdx !== -1) {
-      resEl.querySelector('#vt-edit-save')?.addEventListener('click', () => {
+      const saveEdit = () => {
         const item = currentResults[editingIdx];
         const nk = resEl.querySelector('#vt-edit-key').value.trim();
         const nd = resEl.querySelector('#vt-edit-desc').value.trim();
         editingIdx = -1;
         if (item && nk) callbacks.onEditItem(item, nk, nd);
         refreshView();
-      });
+      };
+      resEl.querySelector('#vt-edit-save')?.addEventListener('click', saveEdit);
       resEl.querySelector('#vt-edit-cancel')?.addEventListener('click', () => {
         editingIdx = -1;
         refreshView();
       });
+      resEl.querySelectorAll('#vt-edit-key, #vt-edit-desc').forEach((inp) => {
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') saveEdit();
+          else if (e.key === 'Escape') {
+            editingIdx = -1;
+            refreshView();
+          }
+        });
+      });
+      setTimeout(() => resEl.querySelector('#vt-edit-desc')?.focus(), 10);
     }
 
     resEl.querySelectorAll('[data-vt-idx]').forEach((row) => {

@@ -36,6 +36,7 @@ import {
   runSheetOcr,
   runExternalVisionApi,
   ocrRegionAroundPoint,
+  findDescriptionLocation,
   detectSheetTbPrefix,
   getSavedVisionApiKey,
   saveVisionApiKey,
@@ -2315,9 +2316,17 @@ function openVisionTrainer() {
     onEditItem: (item, newKey, newDesc) => {
       model.corrections = model.corrections || {};
       model.corrections[item.keyText] = { keyText: newKey, descText: newDesc };
-      trainVisionModel(model, { ...item, keyText: newKey, descText: newDesc }, true, state.doc);
+      const ocrWords = state.ocrCache[cacheKey] || [];
+      const loc = newDesc && item.pt ? findDescriptionLocation(newDesc, item.pt, state.doc, ocrWords) : null;
+      const dx = loc ? loc.dx : item.dx;
+      const dy = loc ? loc.dy : item.dy;
+      trainVisionModel(model, { ...item, keyText: newKey, descText: newDesc, dx, dy }, true, state.doc);
       saveVisionModels(state.visionModels);
-      toast(`Saved correction "${newKey}" — AI model v${model.version} updated`, 'ok');
+      if (loc) {
+        toast(`Learned offset (${Math.round(dx)}, ${Math.round(dy)}) from "${newDesc}" — updating remaining descriptions`, 'ok');
+      } else {
+        toast(`Saved "${newKey}" (run Scan Sheet OCR or Pick Example if descriptions aren't detected yet)`, 'info');
+      }
     },
     onFeedback: (item, isPositive) => {
       trainVisionModel(model, item, isPositive, state.doc);

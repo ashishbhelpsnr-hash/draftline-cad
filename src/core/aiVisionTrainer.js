@@ -239,18 +239,22 @@ export function trainVisionModel(model, example, isPositive, doc) {
   const hasBox = example.hasBox ?? (example.pt ? hasNearbyBoxOrCircle(doc, example.pt) : false);
 
   if (isPositive) {
-    if (!model.positives.some((p) => p.keyText === keyText)) {
-      model.positives.push({
-        keyText,
-        descText: (example.descText || '').trim(),
-        sig,
-        family,
-        layer,
-        height,
-        dx,
-        dy,
-        hasBox,
-      });
+    const existing = model.positives.find((p) => p.keyText === keyText);
+    const entry = {
+      keyText,
+      descText: (example.descText || '').trim(),
+      sig,
+      family,
+      layer,
+      height,
+      dx,
+      dy,
+      hasBox,
+    };
+    if (existing) {
+      Object.assign(existing, entry);
+    } else {
+      model.positives.push(entry);
     }
     model.negatives = model.negatives.filter((n) => n.keyText !== keyText);
     if (model.positives.length >= 2) {
@@ -386,6 +390,64 @@ export async function ocrRegionAroundPoint(canvas, worldPt, pageWidth, pageHeigh
 }
 
 /**
+ * Locate where a user-typed/edited description appears on the sheet (PDF or OCR)
+ * relative to anchorPt so the model learns the true (dx, dy) spatial offset.
+ */
+export function findDescriptionLocation(descText, anchorPt, doc, ocrWords = []) {
+  if (!descText || !anchorPt) return null;
+  const allTokens = mergePdfAndOcrTokens(doc, ocrWords);
+  if (!allTokens.length) return null;
+
+  const targetWords = descText
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter((w) => w.length >= 2);
+  if (!targetWords.length) return null;
+
+  const pageW = doc?.pageWidth || 1191;
+  const pageH = doc?.pageHeight || 842;
+
+  let best = null;
+  let bestScore = -1;
+
+  for (const tok of allTokens) {
+    if (isTitleBlockBoilerplate(tok.text, tok.x, tok.y, pageW, pageH)) continue;
+    const tUpper = tok.text.toUpperCase();
+    // Check if this token matches any target word
+    const directHit = targetWords.some((w) => tUpper === w || tUpper.includes(w) || (tUpper.length >= 3 && w.includes(tUpper)));
+    if (!directHit) continue;
+
+    // Gather nearby words on the same/next line to score phrase overlap
+    const lh = Math.max(8, tok.height || 10);
+    const nearby = allTokens.filter(
+      (n) => Math.abs(n.y - tok.y) <= lh * 2.5 && Math.abs(n.x - tok.x) <= 220
+    );
+    const nearbyText = nearby.map((n) => n.text.toUpperCase()).join(' ');
+    let hits = 0;
+    for (const w of targetWords) {
+      if (nearbyText.includes(w)) hits++;
+    }
+    const overlap = hits / targetWords.length;
+    const d = Math.hypot(tok.x - anchorPt.x, tok.y - anchorPt.y);
+    // Prefer high word overlap, then closer to anchorPt (important for repeated labels like SPARE)
+    const score = overlap * 1000 - d * 0.25;
+    if (score > bestScore) {
+      bestScore = score;
+      best = tok;
+    }
+  }
+
+  if (!best) return null;
+  return {
+    x: best.x,
+    y: best.y,
+    dx: best.x - anchorPt.x,
+    dy: best.y - anchorPt.y,
+    matchedText: best.text,
+  };
+}
+
+/**
  * Hybrid search: finds terminal numbers (via trained Vision examples + structural terminal pin rules + OCR)
  * and pairs each individual terminal with its associated signal description using learned spatial (dx, dy) offset.
  */
@@ -456,16 +518,18 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
     );
     let bestDescTok = null;
     let bestErr = Infinity;
-    const maxR = Math.max(500, pageW * 0.45);
+    const maxR = Math.max(550, pageW * 0.5);
     for (const c of nonTermTokens) {
       const cdx = c.x - tok.x;
       const cdy = c.y - tok.y;
       const d = Math.hypot(cdx, cdy);
       if (d > maxR) continue;
+      const hasWord = /[A-Za-z]{3,}/.test(c.text);
+      const wordBonus = hasWord ? -28 : 18;
       const err =
         avgDx != null && avgDy != null
-          ? Math.hypot(cdx - avgDx, cdy - avgDy) * 0.8 + d * 0.2
-          : d;
+          ? Math.hypot(cdx - avgDx, cdy - avgDy) * 0.95 + d * 0.05 + wordBonus
+          : d + wordBonus;
       if (err < bestErr) {
         bestErr = err;
         bestDescTok = c;
