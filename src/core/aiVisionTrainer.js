@@ -1,18 +1,44 @@
 /**
- * Vektrym Local AI Vision & Few-Shot Pattern Trainer
- * Learns from user-demonstrated drawing examples (text/symbol + spatial context),
- * searches the drawing for remaining matches, and self-trains from ✓ / ✕ feedback.
- * Persists trained models locally in localStorage.
+ * Vektrym Local AI Vision & Hybrid Terminal Extraction Engine
+ * Combines native PDF vector text + offline Tesseract.js OCR (for AutoCAD SHX stroke fonts)
+ * + optional Vision AI API key, with few-shot self-training (✓ / ✕ / Inline Edit).
  */
 
 import { dist } from './geometry.js';
 
-const STORAGE_KEY = 'vektrym.visionModels.v1';
+const STORAGE_KEY = 'vektrym.visionModels.v2';
+const API_KEY_STORAGE = 'vektrym.visionApiKey';
 
-/**
- * Convert a text string into a structural token signature, e.g.:
- * "TB1-04" -> "AA0-00", "X12:3" -> "A00:0", "MTR_01" -> "AAA_00"
- */
+let tesseractWorkerPromise = null;
+
+async function getOcrWorker() {
+  if (!tesseractWorkerPromise) {
+    tesseractWorkerPromise = (async () => {
+      const { createWorker } = await import('tesseract.js');
+      const worker = await createWorker('eng');
+      return worker;
+    })();
+  }
+  return tesseractWorkerPromise;
+}
+
+export function getSavedVisionApiKey() {
+  try {
+    return localStorage.getItem(API_KEY_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveVisionApiKey(key) {
+  try {
+    if (key && key.trim()) localStorage.setItem(API_KEY_STORAGE, key.trim());
+    else localStorage.removeItem(API_KEY_STORAGE);
+  } catch {
+    // ignore
+  }
+}
+
 export function getTokenSignature(str) {
   return (str || '')
     .trim()
@@ -21,10 +47,6 @@ export function getTokenSignature(str) {
     .replace(/[0-9]/g, '0');
 }
 
-/**
- * Coarse case-insensitive pattern family (collapses run lengths of digits/letters):
- * "tb11 11a" and "TB12-04B" -> "L+0+ 0+L+" / "L+0+-0+L+"
- */
 export function getPatternFamily(str) {
   return (str || '')
     .trim()
@@ -36,33 +58,12 @@ function getTextCenter(e) {
   return { x: e.x ?? 0, y: e.y ?? 0 };
 }
 
-function collectMultiLineDescription(anchorText, allTexts, excludeSigs) {
-  const base = anchorText.text.trim();
-  const ax = anchorText.x ?? 0;
-  const ay = anchorText.y ?? 0;
-  const lh = Math.max(8, anchorText.height || 10);
-  const parts = [{ y: ay, text: base }];
-  for (const cand of allTexts) {
-    if (cand.id === anchorText.id) continue;
-    const ct = cand.text.trim();
-    if (!ct || excludeSigs.has(getTokenSignature(ct))) continue;
-    const dy = (cand.y ?? 0) - ay;
-    const dx = Math.abs((cand.x ?? 0) - ax);
-    if (dy > 0 && dy <= lh * 2.2 && dx <= lh * 6) {
-      parts.push({ y: cand.y ?? 0, text: ct });
-    }
-  }
-  parts.sort((a, b) => a.y - b.y);
-  return parts.map((p) => p.text).join(' ');
-}
-
 function hasNearbyBoxOrCircle(doc, pt, radius = 45) {
   for (const e of doc?.entities || []) {
     if (e.type === 'CIRCLE') {
       if (dist(pt, { x: e.cx, y: e.cy }) <= (e.r || 0) + radius) return true;
     } else if (e.type === 'LWPOLYLINE' && e.points?.length >= 3) {
-      const p0 = e.points[0];
-      if (dist(pt, p0) <= radius * 2.2) return true;
+      if (dist(pt, e.points[0]) <= radius * 2.2) return true;
     } else if (e.type === 'LINE') {
       const mid = { x: (e.x1 + e.x2) * 0.5, y: (e.y1 + e.y2) * 0.5 };
       if (dist(pt, mid) <= radius) return true;
@@ -71,13 +72,122 @@ function hasNearbyBoxOrCircle(doc, pt, radius = 45) {
   return false;
 }
 
-export function createDefaultVisionModel(name = 'Terminal Numbers & Descriptions') {
+/**
+ * Run offline Tesseract OCR on a rendered sheet canvas and map words into PDF world coords.
+ */
+export async function runSheetOcr(canvas, pageWidth, pageHeight) {
+  if (!canvas) return [];
+  const worker = await getOcrWorker();
+  const { data } = await worker.recognize(canvas);
+  const scaleX = (pageWidth || canvas.width) / canvas.width;
+  const scaleY = (pageHeight || canvas.height) / canvas.height;
+  const words = [];
+  for (const w of data?.words || []) {
+    const txt = (w.text || '').trim();
+    if (!txt || (w.confidence || 0) < 35) continue;
+    const bx = w.bbox || {};
+    const x = ((bx.x0 ?? 0) + (bx.x1 ?? 0)) * 0.5 * scaleX;
+    const y = ((bx.y0 ?? 0) + (bx.y1 ?? 0)) * 0.5 * scaleY;
+    const h = Math.max(6, ((bx.y1 ?? 10) - (bx.y0 ?? 0)) * scaleY);
+    words.push({
+      id: `ocr_${words.length}`,
+      text: txt,
+      x,
+      y,
+      height: h,
+      layer: 'OCR-SHX',
+      source: 'ocr',
+      confidence: Math.round(w.confidence || 70),
+    });
+  }
+  return words;
+}
+
+/**
+ * Optional external Gemini Vision API call for ultra-dense sheets when user provides an API key.
+ */
+export async function runExternalVisionApi(canvas, apiKey, sheetNum) {
+  if (!canvas || !apiKey) return [];
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  const base64 = dataUrl.split(',')[1];
+  const prompt = `Extract all electrical terminal numbers and their associated signal descriptions from this CAD schematic sheet (Sheet ${sheetNum}).
+Return ONLY a JSON array of objects with keys: "terminal" (e.g. "TBOP1-01", "TBF-31", "TB11-31A" — write paired terminals on separate rows with the same description), "description" (e.g. "DEWATERING PUMP-A CMD OFF/ON", "SPARE", "LP AIR COMPRESSOR-1 ON", "TAIL RACE LEVEL SENSOR"), and "status" ("SPARE" or "ACTIVE").`;
+
+  const resp = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              { inline_data: { mime_type: 'image/jpeg', data: base64 } },
+            ],
+          },
+        ],
+      }),
+    }
+  );
+  if (!resp.ok) throw new Error(`Vision API HTTP ${resp.status}`);
+  const json = await resp.json();
+  const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  const match = text.match(/\[[\s\S]*\]/);
+  if (!match) return [];
+  const arr = JSON.parse(match[0]);
+  return arr
+    .filter((it) => it && it.terminal)
+    .map((it, idx) => ({
+      id: `vapi_${sheetNum}_${idx}`,
+      keyText: String(it.terminal).trim().toUpperCase(),
+      descText: String(it.description || '—').trim(),
+      layer: 'VISION-API',
+      sheetNum,
+      statusTag: /spare/i.test(String(it.status || it.description || '')) ? 'SPARE' : 'ACTIVE',
+      confidence: 96,
+      status: 'predicted',
+    }));
+}
+
+/**
+ * Detect Terminal Block prefix (e.g. TBF, TBOP1, TB11) from title block (=CMP-TBF) or body text/OCR.
+ */
+export function detectSheetTbPrefix(doc, ocrWords = []) {
+  const all = [...(doc?.entities || []).filter((e) => e.type === 'TEXT'), ...ocrWords];
+  for (const t of all) {
+    const s = (t.text || '').trim();
+    const cmp = s.match(/=CMP-([A-Z0-9_-]+)/i);
+    if (cmp) return cmp[1].toUpperCase();
+  }
+  const tbCounts = new Map();
+  for (const t of all) {
+    const s = (t.text || '').trim().toUpperCase();
+    const m = s.match(/\b(TB[A-Z0-9]{1,6})\b/);
+    if (m && !/^TB(REL|FPS|UB)$/i.test(m[1])) {
+      tbCounts.set(m[1], (tbCounts.get(m[1]) || 0) + 1);
+    }
+  }
+  let best = '';
+  let bestC = 0;
+  for (const [k, v] of tbCounts) {
+    if (v > bestC) {
+      best = k;
+      bestC = v;
+    }
+  }
+  return best;
+}
+
+export function createDefaultVisionModel(name = 'Terminal Numbers & Signal Descriptions') {
   return {
     id: `vm_${Date.now()}`,
     name,
     version: 1,
-    positives: [], // { keyText, descText, sig, family, layer, height, dx, dy, hasBox }
-    negatives: [], // { keyText, sig, family, layer }
+    positives: [],
+    negatives: [],
+    corrections: {}, // originalKey -> { keyText, descText }
+    sheetPrefixes: {}, // sheetNum -> 'TBOP1'
     weights: {
       sigMatch: 0.40,
       familyMatch: 0.25,
@@ -94,9 +204,16 @@ export function loadVisionModels() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [createDefaultVisionModel()];
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map((m) => ({
+        ...createDefaultVisionModel(m.name),
+        ...m,
+        corrections: m.corrections || {},
+        sheetPrefixes: m.sheetPrefixes || {},
+      }));
+    }
   } catch {
-    // ignore storage errors
+    // ignore
   }
   return [createDefaultVisionModel()];
 }
@@ -105,13 +222,10 @@ export function saveVisionModels(models) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(models));
   } catch {
-    // ignore storage errors
+    // ignore
   }
 }
 
-/**
- * Add a positive or negative example and adapt model weights (self-training).
- */
 export function trainVisionModel(model, example, isPositive, doc) {
   const keyText = (example.keyText || '').trim();
   if (!keyText) return model;
@@ -125,9 +239,7 @@ export function trainVisionModel(model, example, isPositive, doc) {
   const hasBox = example.hasBox ?? (example.pt ? hasNearbyBoxOrCircle(doc, example.pt) : false);
 
   if (isPositive) {
-    // Avoid exact duplicate keyText in positives
-    const exists = model.positives.some((p) => p.keyText === keyText);
-    if (!exists) {
+    if (!model.positives.some((p) => p.keyText === keyText)) {
       model.positives.push({
         keyText,
         descText: (example.descText || '').trim(),
@@ -140,25 +252,19 @@ export function trainVisionModel(model, example, isPositive, doc) {
         hasBox,
       });
     }
-    // Remove from negatives if user corrected it
     model.negatives = model.negatives.filter((n) => n.keyText !== keyText);
-    // Boost weights for consistent features across positives
     if (model.positives.length >= 2) {
-      const layersSame = model.positives.every((p) => p.layer === layer);
-      const famSame = model.positives.every((p) => p.family === family);
-      if (layersSame) model.weights.layerMatch = Math.min(0.30, model.weights.layerMatch + 0.03);
-      if (famSame) model.weights.familyMatch = Math.min(0.35, model.weights.familyMatch + 0.03);
+      model.weights.familyMatch = Math.min(0.35, model.weights.familyMatch + 0.03);
+      model.weights.layerMatch = Math.min(0.28, model.weights.layerMatch + 0.02);
     }
   } else {
     if (!model.negatives.some((n) => n.keyText === keyText)) {
       model.negatives.push({ keyText, sig, family, layer });
     }
     model.positives = model.positives.filter((p) => p.keyText !== keyText);
-    // Re-normalize slightly to favor stricter signature/layer matching
     model.weights.sigMatch = Math.min(0.50, model.weights.sigMatch + 0.04);
   }
 
-  // Normalize weights to sum to 1
   const sum = Object.values(model.weights).reduce((a, b) => a + b, 0) || 1;
   for (const k of Object.keys(model.weights)) {
     model.weights[k] = Number((model.weights[k] / sum).toFixed(4));
@@ -170,104 +276,188 @@ export function trainVisionModel(model, example, isPositive, doc) {
 }
 
 /**
- * Search the drawing using the trained Vision model and pair each detected key
- * with its associated description using the learned spatial (dx, dy) offset.
+ * Merge native PDF TEXT entities and OCR words, deduplicating overlapping words.
  */
-export function findMatchesWithVisionModel(model, doc) {
-  const texts = (doc?.entities || []).filter((e) => e.type === 'TEXT' && (e.text || '').trim());
-  if (!model?.positives?.length || texts.length === 0) return [];
+function mergePdfAndOcrTokens(doc, ocrWords = []) {
+  const native = (doc?.entities || [])
+    .filter((e) => e.type === 'TEXT' && (e.text || '').trim())
+    .map((e) => ({
+      id: e.id,
+      text: e.text.trim(),
+      x: e.x ?? 0,
+      y: e.y ?? 0,
+      height: e.height || 10,
+      layer: e.layer || '0',
+      source: 'pdf',
+    }));
 
-  const posList = model.positives;
-  const negSet = new Set(model.negatives.map((n) => n.keyText));
-  const negSigs = new Set(model.negatives.map((n) => n.sig));
+  const merged = [...native];
+  for (const ow of ocrWords) {
+    const dup = native.some(
+      (n) => Math.hypot(n.x - ow.x, n.y - ow.y) < 18 && n.text.toLowerCase() === ow.text.toLowerCase()
+    );
+    if (!dup) merged.push(ow);
+  }
+  return merged;
+}
+
+/**
+ * Group nearby horizontal/vertical words into readable phrases (e.g., "DEWATERING PUMP-A CMD OFF/ON").
+ */
+function buildPhraseNear(anchor, allTokens, excludeIds) {
+  const ax = anchor.x;
+  const ay = anchor.y;
+  const lh = Math.max(8, anchor.height || 10);
+  const lineTokens = allTokens.filter(
+    (t) =>
+      !excludeIds.has(t.id) &&
+      Math.abs(t.y - ay) <= lh * 1.4 &&
+      Math.abs(t.x - ax) <= 180
+  );
+  lineTokens.sort((a, b) => a.x - b.x);
+
+  const lines = [lineTokens];
+  // Check 1-2 lines directly below
+  for (let row = 1; row <= 2; row++) {
+    const below = allTokens.filter(
+      (t) =>
+        !excludeIds.has(t.id) &&
+        t.y - ay > lh * (row * 0.9) &&
+        t.y - ay <= lh * (row * 2.1) &&
+        Math.abs(t.x - ax) <= 140
+    );
+    if (below.length) {
+      below.sort((a, b) => a.x - b.x);
+      lines.push(below);
+    }
+  }
+  return lines
+    .flat()
+    .map((t) => t.text)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isTitleBlockBoilerplate(str, x, y, pageW, pageH) {
+  if (y > (pageH || 842) * 0.84) return true;
+  if (y < 42 || x < 55 || x > (pageW || 1191) * 0.95) return true;
+  return /^(DIMENSIONS|ARE|IN|mm\)|FIRST|ANGLE|PROJECTION|DRG\.|SHEET|SHEETS|BHARAT|HEAVY|ELECTRICALS|LIMITED|BANGALORE|APPROVED|CHECKED|DRAWN|DATE|SIGN|NAME|TITLE:|SIZE|A3|COPYRIGHT)$/i.test(
+    str
+  );
+}
+
+function looksLikeTerminalPin(str) {
+  const s = str.trim();
+  if (/^TB[A-Z0-9-]{1,10}$/i.test(s)) return true;
+  if (/^\d{2}[A-H]?$/i.test(s)) return true; // 01..99, 11A, 31A, 31B
+  if (/^\d{1,2}[A-H]$/i.test(s)) return true; // 1A, 11A
+  return false;
+}
+
+/**
+ * Hybrid search: finds terminal numbers (via trained Vision examples + structural terminal pin rules + OCR)
+ * and pairs each individual terminal with its associated signal description & SPARE status.
+ */
+export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum = 1) {
+  const allTokens = mergePdfAndOcrTokens(doc, ocrWords);
+  if (allTokens.length === 0) return [];
+
+  const pageW = doc?.pageWidth || 1191;
+  const pageH = doc?.pageHeight || 842;
+  const overridePrefix = model?.sheetPrefixes?.[sheetNum];
+  const detectedPrefix = overridePrefix || detectSheetTbPrefix(doc, ocrWords);
+
+  const posList = model?.positives || [];
+  const negSet = new Set((model?.negatives || []).map((n) => n.keyText));
   const posSigs = new Set(posList.map((p) => p.sig));
   const posFams = new Set(posList.map((p) => p.family));
   const posLayers = new Set(posList.map((p) => p.layer));
-  const avgHeight = posList.reduce((a, p) => a + (p.height || 10), 0) / posList.length;
+  const w = model?.weights || createDefaultVisionModel().weights;
 
-  // Learned spatial offset from key -> description (from positives that have a descText)
-  const descPos = posList.filter((p) => p.descText && (Math.abs(p.dx) > 0.1 || Math.abs(p.dy) > 0.1));
-  const avgDx = descPos.length ? descPos.reduce((a, p) => a + p.dx, 0) / descPos.length : null;
-  const avgDy = descPos.length ? descPos.reduce((a, p) => a + p.dy, 0) / descPos.length : null;
-  const expectedDist = avgDx != null ? Math.hypot(avgDx, avgDy) : 120;
+  const terminalTokens = [];
+  const terminalIds = new Set();
+
+  for (const tok of allTokens) {
+    if (isTitleBlockBoilerplate(tok.text, tok.x, tok.y, pageW, pageH)) continue;
+    if (negSet.has(tok.text)) continue;
+
+    const sig = getTokenSignature(tok.text);
+    const fam = getPatternFamily(tok.text);
+    const isTrained = posList.some((p) => p.keyText === tok.text);
+    const matchesTrained = posSigs.has(sig) || posFams.has(fam);
+    const isPin = looksLikeTerminalPin(tok.text);
+
+    if (!isTrained && !matchesTrained && !isPin) continue;
+
+    let score = 0.55;
+    if (isTrained) score = 0.99;
+    else {
+      if (posSigs.has(sig)) score += w.sigMatch;
+      else if (posFams.has(fam)) score += w.familyMatch;
+      if (posLayers.has(tok.layer)) score += w.layerMatch;
+      if (hasNearbyBoxOrCircle(doc, tok, 45)) score += w.boxContext;
+    }
+
+    terminalIds.add(tok.id);
+    terminalTokens.push({ tok, score: Math.min(0.99, score), isTrained });
+  }
 
   const results = [];
-  const w = model.weights;
+  const seenKeys = new Set();
 
-  for (const t of texts) {
-    const raw = t.text.trim();
-    if (negSet.has(raw)) continue;
+  for (const { tok, score, isTrained } of terminalTokens) {
+    // Build full terminal label using detected/overridden TB prefix if tok is a bare pin (like 01, 31, 31A)
+    let fullKey = tok.text.toUpperCase();
+    if (!/^TB/i.test(fullKey) && detectedPrefix) {
+      fullKey = `${detectedPrefix}-${fullKey}`;
+    }
+    if (negSet.has(fullKey)) continue;
+    if (seenKeys.has(`${sheetNum}:${fullKey}`)) continue;
+    seenKeys.add(`${sheetNum}:${fullKey}`);
 
-    const sig = getTokenSignature(raw);
-    const fam = getPatternFamily(raw);
-    const pt = getTextCenter(t);
-    const tHeight = t.height || 10;
-
-    let score = 0;
-    if (posSigs.has(sig)) score += w.sigMatch;
-    else if (posFams.has(fam)) score += w.familyMatch * 0.9;
-
-    if (posFams.has(fam)) score += w.familyMatch;
-    if (posLayers.has(t.layer || '0')) score += w.layerMatch;
-
-    const hRatio = Math.min(tHeight, avgHeight) / Math.max(tHeight, avgHeight, 1);
-    if (hRatio >= 0.65) score += w.heightMatch * hRatio;
-
-    const hasBox = hasNearbyBoxOrCircle(doc, pt, 45);
-    if (hasBox) score += w.boxContext;
-
-    // Penalize if exact signature was marked wrong and not in positives
-    if (negSigs.has(sig) && !posSigs.has(sig)) score *= 0.45;
-
-    // Must at least resemble the token family or signature, or be a verified positive
-    const isTrainedPositive = posList.some((p) => p.keyText === raw);
-    if (!isTrainedPositive && !posFams.has(fam) && !posSigs.has(sig) && score < 0.45) continue;
-    if (score < 0.35 && !isTrainedPositive) continue;
-
-    // Find best associated description text near learned (dx, dy) offset
-    const maxDescDist = Math.max(500, (doc?.pageWidth || 842) * 0.45, expectedDist * 2.8);
-    let bestDesc = null;
-    let bestDescErr = Infinity;
-    for (const cand of texts) {
-      if (cand.id === t.id) continue;
-      const cText = cand.text.trim();
-      // Skip things that look like another terminal key if we already know the key family
-      if (posSigs.has(getTokenSignature(cText)) || posFams.has(getPatternFamily(cText))) continue;
-      const cpt = getTextCenter(cand);
-      const cdx = cpt.x - pt.x;
-      const cdy = cpt.y - pt.y;
-      const d = Math.hypot(cdx, cdy);
-      if (d > maxDescDist) continue;
-
-      let err = d;
-      if (avgDx != null && avgDy != null) {
-        err = Math.hypot(cdx - avgDx, cdy - avgDy);
-      }
-      if (err < bestDescErr) {
-        bestDescErr = err;
-        bestDesc = cand;
+    // Find nearest non-terminal description token
+    const nonTermTokens = allTokens.filter(
+      (c) => !terminalIds.has(c.id) && !isTitleBlockBoilerplate(c.text, c.x, c.y, pageW, pageH) && c.text.length >= 2
+    );
+    let bestDescTok = null;
+    let bestDist = Infinity;
+    for (const c of nonTermTokens) {
+      const d = Math.hypot(c.x - tok.x, c.y - tok.y);
+      if (d < bestDist && d <= Math.max(450, pageW * 0.4)) {
+        bestDist = d;
+        bestDescTok = c;
       }
     }
 
-    const fullDesc = bestDesc ? collectMultiLineDescription(bestDesc, texts, posSigs) : '—';
-    const confidence = Math.min(99, Math.round(score * 100));
+    let descText = bestDescTok ? buildPhraseNear(bestDescTok, nonTermTokens, terminalIds) : '—';
+    const corr = model?.corrections?.[fullKey];
+    if (corr) {
+      fullKey = corr.keyText || fullKey;
+      descText = corr.descText || descText;
+    }
+
+    const statusTag = /\bSPARE\b/i.test(descText) ? 'SPARE' : 'ACTIVE';
     results.push({
-      id: t.id,
-      keyText: raw,
-      descText: fullDesc,
-      descId: bestDesc?.id || null,
-      layer: t.layer || '0',
-      pt,
-      height: tHeight,
-      dx: bestDesc ? getTextCenter(bestDesc).x - pt.x : 0,
-      dy: bestDesc ? getTextCenter(bestDesc).y - pt.y : 0,
-      hasBox,
-      confidence,
-      status: isTrainedPositive ? 'verified' : 'predicted',
+      id: tok.id,
+      keyText: fullKey,
+      rawText: tok.text,
+      descText,
+      descId: bestDescTok?.id || null,
+      layer: tok.layer,
+      sheetNum,
+      pt: getTextCenter(tok),
+      height: tok.height,
+      dx: bestDescTok ? bestDescTok.x - tok.x : 0,
+      dy: bestDescTok ? bestDescTok.y - tok.y : 0,
+      hasBox: hasNearbyBoxOrCircle(doc, tok, 45),
+      confidence: Math.round(score * 100),
+      status: isTrained || corr ? 'verified' : 'predicted',
+      statusTag,
+      prefixUsed: detectedPrefix,
     });
   }
 
-  // Sort: verified or highest confidence first, then natural alphanumeric order
-  results.sort((a, b) => b.confidence - a.confidence || a.keyText.localeCompare(b.keyText, undefined, { numeric: true }));
+  results.sort((a, b) => a.keyText.localeCompare(b.keyText, undefined, { numeric: true }));
   return results;
 }

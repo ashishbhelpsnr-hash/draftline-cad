@@ -585,35 +585,56 @@ export function openAiAssistantModal(report, callbacks) {
 }
 
 /**
- * Local AI Vision Trainer Modal (Few-Shot Example Picker + Search + ✓/✕ Feedback Self-Training)
+ * Local AI Vision Trainer Modal (Hybrid PDF + SHX OCR + Optional Vision API + ✓/✕/Edit Self-Training)
  */
 export function openVisionTrainerModal(doc, model, callbacks) {
+  const sheetNum = doc?.activePage || 1;
+  const pageCount = doc?.pageCount || 1;
+  const detectedPrefix = callbacks.getDetectedPrefix?.() || '';
   const textEnts = (doc?.entities || []).filter((e) => e.type === 'TEXT' && (e.text || '').trim());
   const textOptions = textEnts
-    .slice(0, 120)
+    .slice(0, 140)
     .map((t) => `<option value="${t.id}">${t.text.trim().slice(0, 48)} (${t.layer || '0'})</option>`)
     .join('');
 
   const { backdrop, close } = createModal(
-    'Vektrym AI Vision Trainer (Local)',
+    'Vektrym AI Vision Trainer (Hybrid OCR + Self-Learning)',
     `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);">
         <div>
-          <div style="font-size:12px;font-weight:600;color:var(--text-primary);">${model.name}</div>
+          <div style="font-size:12px;font-weight:600;color:var(--text-primary);">${model.name} · Sheet P${sheetNum}/${pageCount}</div>
           <div id="vt-stats" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-secondary);margin-top:2px;"></div>
         </div>
-        <button class="btn-outline" id="vt-reset" style="height:26px;padding:0 10px;font-size:11px;">Reset Model</button>
+        <div style="display:flex;gap:6px;">
+          <button class="btn-outline" id="vt-api-toggle" style="height:26px;padding:0 9px;font-size:11px;" title="Optional Gemini Vision API key for dense sheets">API Key</button>
+          <button class="btn-outline" id="vt-reset" style="height:26px;padding:0 9px;font-size:11px;">Reset</button>
+        </div>
+      </div>
+
+      <div id="vt-api-box" style="display:none;gap:6px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);">
+        <input class="ctrl-input" id="vt-api-key" type="password" placeholder="Optional Gemini Vision API key (saved locally)" value="${callbacks.getApiKey?.() || ''}" style="flex:1;height:28px;padding:0 8px;font-size:11px;" />
+        <button class="btn-primary" id="vt-api-save" style="height:28px;padding:0 10px;font-size:11px;">Save</button>
+        <button class="btn-outline" id="vt-api-scan" style="height:28px;padding:0 10px;font-size:11px;">Run Vision API</button>
       </div>
 
       <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);">
-        <div class="section-header"><span>1. Show an Example from the Drawing</span></div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <button class="btn-primary" id="vt-pick-canvas" style="height:30px;padding:0 12px;">⊕ Pick Example on Drawing</button>
-          <span style="font-size:11px;color:var(--text-secondary);">Click target label (e.g. terminal #), then its description on the canvas</span>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div class="section-header" style="margin:0;"><span>1. Teach Example &amp; Sheet TB Prefix</span></div>
+          <div style="display:inline-flex;align-items:center;gap:5px;">
+            <span style="font-size:10.5px;color:var(--text-secondary);">TB Prefix:</span>
+            <input class="ctrl-input mono" id="vt-prefix-inp" type="text" value="${model.sheetPrefixes?.[sheetNum] ?? detectedPrefix}" placeholder="e.g. TBOP1, TBF" style="width:94px;height:24px;padding:0 7px;font-size:11px;" />
+            <button class="btn-outline" id="vt-prefix-apply" style="height:24px;padding:0 8px;font-size:10.5px;">Set</button>
+          </div>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;align-items:center;margin-top:2px;">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button class="btn-primary" id="vt-pick-canvas" style="height:28px;padding:0 10px;font-size:11px;">⊕ Pick Example on Drawing</button>
+          <button class="btn-outline" id="vt-ocr-sheet" style="height:28px;padding:0 10px;font-size:11px;color:var(--accent);" title="Read AutoCAD SHX vector-stroke labels on this sheet offline">✦ Scan Sheet (OCR)</button>
+          ${pageCount > 1 ? `<button class="btn-outline" id="vt-ocr-all" style="height:28px;padding:0 10px;font-size:11px;color:var(--brass);" title="Scan all ${pageCount} sheets and cache results">✦ Scan All (${pageCount})</button>` : ''}
+        </div>
+        <div id="vt-progress" style="display:none;font-family:var(--font-mono);font-size:10.5px;color:var(--accent);"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px;align-items:center;">
           <select class="ctrl-select" id="vt-seed-key" title="Pick key text from drawing">
-            <option value="">— Select Key Text (e.g. TB1-01) —</option>
+            <option value="">— Select Terminal / Key —</option>
             ${textOptions}
           </select>
           <select class="ctrl-select" id="vt-seed-desc" title="Optional associated description">
@@ -624,57 +645,116 @@ export function openVisionTrainerModal(doc, model, callbacks) {
         </div>
       </div>
 
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-        <div class="section-header" style="margin:0;"><span>2. AI Predictions &amp; Accuracy Feedback</span></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <div class="segmented" style="padding:1px;">
+            <button class="seg-btn active" data-vtfilter="all" style="height:22px;padding:0 8px;font-size:10.5px;">All</button>
+            <button class="seg-btn" data-vtfilter="ACTIVE" style="height:22px;padding:0 8px;font-size:10.5px;">Active</button>
+            <button class="seg-btn" data-vtfilter="SPARE" style="height:22px;padding:0 8px;font-size:10.5px;">SPARE</button>
+          </div>
+          <span id="vt-counts" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-secondary);"></span>
+        </div>
         <div style="display:flex;gap:6px;">
-          <button class="btn-outline" id="vt-search" style="height:26px;padding:0 10px;font-size:11px;">✦ Search Remaining</button>
+          <button class="btn-outline" id="vt-search" style="height:26px;padding:0 10px;font-size:11px;">Refresh</button>
           <button class="btn-outline" id="vt-export" style="height:26px;padding:0 10px;font-size:11px;">Export CSV</button>
         </div>
       </div>
 
-      <div id="vt-results" style="max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);"></div>
+      <div id="vt-results" style="max-height:230px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);"></div>
     `
   );
 
   let currentResults = [];
+  let filterMode = 'all';
+  let editingIdx = -1;
+
+  const setProgress = (msg) => {
+    const el = backdrop.querySelector('#vt-progress');
+    if (!msg) {
+      el.style.display = 'none';
+      el.textContent = '';
+    } else {
+      el.style.display = 'block';
+      el.textContent = msg;
+    }
+  };
 
   const refreshView = () => {
     const statsEl = backdrop.querySelector('#vt-stats');
     statsEl.textContent = `Model v${model.version || 1} · ${model.positives.length} verified ✓ · ${model.negatives.length} rejected ✕ · Saved locally`;
 
     currentResults = callbacks.onSearch();
+    const activeCount = currentResults.filter((r) => r.statusTag !== 'SPARE').length;
+    const spareCount = currentResults.filter((r) => r.statusTag === 'SPARE').length;
+    backdrop.querySelector('#vt-counts').textContent = `${activeCount} Active · ${spareCount} SPARE`;
+
+    const visible =
+      filterMode === 'all'
+        ? currentResults
+        : currentResults.filter((r) => r.statusTag === filterMode);
+
     const resEl = backdrop.querySelector('#vt-results');
-
-    if (model.positives.length === 0) {
-      resEl.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:11.5px;">Teach at least 1 example above (click <strong>Pick Example on Drawing</strong> or choose from the dropdown), then AI will find all remaining matches.</div>`;
-      return;
-    }
-    if (currentResults.length === 0) {
-      resEl.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:11.5px;">No matching text entities found on the active sheet. Try adding another example.</div>`;
+    if (visible.length === 0) {
+      resEl.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:11.5px;">No terminals detected yet. Click <strong>Scan Sheet (OCR)</strong> for SHX stroke text, or <strong>Pick Example on Drawing</strong>.</div>`;
       return;
     }
 
-    resEl.innerHTML = currentResults
-      .map(
-        (r, idx) => `
-        <div class="vt-row" data-vt-idx="${idx}" style="display:grid;grid-template-columns:1fr 1.4fr 64px 72px;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--border);font-size:11.5px;cursor:pointer;">
-          <strong style="font-family:var(--font-mono);color:${r.status === 'verified' ? 'var(--emerald)' : 'var(--text-primary)'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.keyText}">${r.keyText}</strong>
-          <span style="color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.descText}">${r.descText}</span>
-          <span style="font-family:var(--font-mono);font-size:10.5px;color:${r.confidence >= 80 ? 'var(--emerald)' : r.confidence >= 55 ? 'var(--accent)' : 'var(--brass)'};text-align:right;">${r.status === 'verified' ? '✓ 100%' : `${r.confidence}%`}</span>
-          <span style="display:flex;justify-content:flex-end;gap:4px;">
-            <button class="tab-win-btn" data-vt-ok="${idx}" title="Accurate — train AI (+)" style="color:var(--emerald);font-weight:700;">✓</button>
-            <button class="tab-win-btn close" data-vt-bad="${idx}" title="Wrong — train AI (−)" style="color:var(--coral);font-weight:700;">✕</button>
-          </span>
-        </div>
-      `
-      )
+    resEl.innerHTML = visible
+      .map((r) => {
+        const idx = currentResults.indexOf(r);
+        if (editingIdx === idx) {
+          return `
+            <div class="vt-row" style="display:grid;grid-template-columns:110px 1fr auto;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border);background:var(--bg-active);">
+              <input class="ctrl-input mono" id="vt-edit-key" value="${r.keyText}" style="height:24px;padding:0 6px;font-size:11px;" />
+              <input class="ctrl-input" id="vt-edit-desc" value="${r.descText}" style="height:24px;padding:0 6px;font-size:11px;" />
+              <span style="display:flex;gap:4px;">
+                <button class="btn-primary" id="vt-edit-save" style="height:24px;padding:0 8px;font-size:10.5px;">Save</button>
+                <button class="btn-outline" id="vt-edit-cancel" style="height:24px;padding:0 7px;font-size:10.5px;">Esc</button>
+              </span>
+            </div>`;
+        }
+        const badgeColor = r.statusTag === 'SPARE' ? 'var(--brass)' : 'var(--emerald)';
+        return `
+          <div class="vt-row" data-vt-idx="${idx}" style="display:grid;grid-template-columns:110px 1fr 52px 84px;gap:6px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--border);font-size:11.5px;cursor:pointer;">
+            <strong style="font-family:var(--font-mono);color:${r.status === 'verified' ? 'var(--emerald)' : 'var(--text-primary)'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.keyText}">${r.keyText}</strong>
+            <span style="color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.descText}">${r.descText}</span>
+            <span style="font-family:var(--font-mono);font-size:9.5px;color:${badgeColor};text-align:center;border:1px solid ${badgeColor};border-radius:3px;padding:1px 3px;">${r.statusTag}</span>
+            <span style="display:flex;justify-content:flex-end;gap:2px;">
+              <button class="tab-win-btn" data-vt-edit="${idx}" title="Edit terminal or description (trains AI)">✎</button>
+              <button class="tab-win-btn" data-vt-ok="${idx}" title="Accurate — train AI (+)" style="color:var(--emerald);font-weight:700;">✓</button>
+              <button class="tab-win-btn close" data-vt-bad="${idx}" title="Wrong — train AI (−)" style="color:var(--coral);font-weight:700;">✕</button>
+            </span>
+          </div>`;
+      })
       .join('');
+
+    if (editingIdx !== -1) {
+      resEl.querySelector('#vt-edit-save')?.addEventListener('click', () => {
+        const item = currentResults[editingIdx];
+        const nk = resEl.querySelector('#vt-edit-key').value.trim();
+        const nd = resEl.querySelector('#vt-edit-desc').value.trim();
+        editingIdx = -1;
+        if (item && nk) callbacks.onEditItem(item, nk, nd);
+        refreshView();
+      });
+      resEl.querySelector('#vt-edit-cancel')?.addEventListener('click', () => {
+        editingIdx = -1;
+        refreshView();
+      });
+    }
 
     resEl.querySelectorAll('[data-vt-idx]').forEach((row) => {
       row.addEventListener('click', (e) => {
         if (e.target.closest('button')) return;
         const item = currentResults[Number(row.dataset.vtIdx)];
         if (item) callbacks.onFocusItem(item);
+      });
+    });
+    resEl.querySelectorAll('[data-vt-edit]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        editingIdx = Number(btn.dataset.vtEdit);
+        refreshView();
       });
     });
     resEl.querySelectorAll('[data-vt-ok]').forEach((btn) => {
@@ -698,6 +778,62 @@ export function openVisionTrainerModal(doc, model, callbacks) {
       });
     });
   };
+
+  backdrop.querySelectorAll('[data-vtfilter]').forEach((b) => {
+    b.addEventListener('click', () => {
+      backdrop.querySelectorAll('[data-vtfilter]').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      filterMode = b.dataset.vtfilter;
+      refreshView();
+    });
+  });
+
+  backdrop.querySelector('#vt-api-toggle').addEventListener('click', () => {
+    const box = backdrop.querySelector('#vt-api-box');
+    box.style.display = box.style.display === 'none' ? 'flex' : 'none';
+  });
+  backdrop.querySelector('#vt-api-save').addEventListener('click', () => {
+    callbacks.onSaveApiKey(backdrop.querySelector('#vt-api-key').value);
+  });
+  backdrop.querySelector('#vt-api-scan').addEventListener('click', async () => {
+    const key = backdrop.querySelector('#vt-api-key').value.trim();
+    callbacks.onSaveApiKey(key);
+    setProgress('Running Vision AI API on current sheet…');
+    try {
+      await callbacks.onRunApiScan(key);
+      setProgress('');
+      refreshView();
+    } catch (err) {
+      setProgress(`Vision API error: ${err.message}`);
+    }
+  });
+
+  backdrop.querySelector('#vt-prefix-apply').addEventListener('click', () => {
+    const val = backdrop.querySelector('#vt-prefix-inp').value.trim().toUpperCase();
+    callbacks.onSetPrefix(val);
+    refreshView();
+  });
+
+  backdrop.querySelector('#vt-ocr-sheet').addEventListener('click', async () => {
+    setProgress('Running offline OCR on sheet (reading SHX vector strokes)…');
+    try {
+      await callbacks.onScanSheetOcr();
+      const updatedPrefix = callbacks.getDetectedPrefix?.();
+      if (updatedPrefix && !backdrop.querySelector('#vt-prefix-inp').value.trim()) {
+        backdrop.querySelector('#vt-prefix-inp').value = updatedPrefix;
+      }
+      setProgress('');
+      refreshView();
+    } catch (err) {
+      setProgress(`OCR error: ${err.message}`);
+    }
+  });
+
+  backdrop.querySelector('#vt-ocr-all')?.addEventListener('click', async () => {
+    await callbacks.onScanAllSheets((msg) => setProgress(msg));
+    setProgress('');
+    refreshView();
+  });
 
   backdrop.querySelector('#vt-pick-canvas').addEventListener('click', () => {
     close();
@@ -723,5 +859,6 @@ export function openVisionTrainerModal(doc, model, callbacks) {
 
   refreshView();
 }
+
 
 

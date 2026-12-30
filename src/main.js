@@ -33,6 +33,11 @@ import {
   createDefaultVisionModel,
   trainVisionModel,
   findMatchesWithVisionModel,
+  runSheetOcr,
+  runExternalVisionApi,
+  detectSheetTbPrefix,
+  getSavedVisionApiKey,
+  saveVisionApiKey,
 } from './core/aiVisionTrainer.js';
 
 import {
@@ -96,6 +101,8 @@ const state = {
   // Local AI Vision Trainer
   visionModels: loadVisionModels(),
   visionPick: null,
+  ocrCache: {},
+  apiVisionCache: {},
   // Transient tool interaction state
   pts: [],
   anchor: null,
@@ -277,7 +284,11 @@ app.innerHTML = `
             </div>
             <div class="welcome-footer">
               <span>Supports AutoCAD .DXF, .PDF, .SVG, and .vektrym.json</span>
-              <span>Tip: Drop any file anywhere or press <kbd style="font-family:var(--font-mono)">⌘K</kbd></span>
+              <span style="display:inline-flex;align-items:center;gap:8px;">
+                <a href="/Vektrym.1.0.0.exe" download="Vektrym.1.0.0.exe" style="color:var(--accent);text-decoration:none;font-weight:500;">⬇ Windows .exe</a>
+                <span>·</span>
+                <a href="/Vektrym-Windows.zip" download="Vektrym-Windows.zip" style="color:var(--emerald);text-decoration:none;font-weight:500;">⬇ .zip (if .exe blocked)</a>
+              </span>
             </div>
           </div>
         </div>
@@ -2179,7 +2190,54 @@ function executeAiAction(action) {
 function openVisionTrainer() {
   if (!state.visionModels.length) state.visionModels = [createDefaultVisionModel()];
   const model = state.visionModels[0];
+  const sheetNum = state.doc?.activePage || 1;
+  const cacheKey = `${state.activePageId || 'none'}:${sheetNum}`;
+
   openVisionTrainerModal(state.doc, model, {
+    getDetectedPrefix: () => detectSheetTbPrefix(state.doc, state.ocrCache[cacheKey] || []),
+    onSetPrefix: (prefix) => {
+      model.sheetPrefixes = model.sheetPrefixes || {};
+      if (prefix) model.sheetPrefixes[sheetNum] = prefix;
+      else delete model.sheetPrefixes[sheetNum];
+      saveVisionModels(state.visionModels);
+      toast(prefix ? `Set Sheet P${sheetNum} TB prefix to "${prefix}"` : `Cleared Sheet P${sheetNum} TB prefix`, 'ok');
+    },
+    getApiKey: getSavedVisionApiKey,
+    onSaveApiKey: (key) => {
+      saveVisionApiKey(key);
+      toast(key ? 'Vision AI API key saved locally' : 'Vision AI API key cleared', 'info');
+    },
+    onRunApiScan: async (apiKey) => {
+      if (!state.refCanvas) throw new Error('Open a PDF sheet first');
+      const items = await runExternalVisionApi(state.refCanvas, apiKey, sheetNum);
+      state.apiVisionCache[cacheKey] = items;
+      toast(`Vision AI extracted ${items.length} terminals on P${sheetNum}`, 'ok');
+    },
+    onScanSheetOcr: async () => {
+      if (!state.refCanvas) throw new Error('Open a PDF sheet first');
+      const words = await runSheetOcr(state.refCanvas, state.doc.pageWidth, state.doc.pageHeight);
+      state.ocrCache[cacheKey] = words;
+      toast(`Offline OCR read ${words.length} labels on P${sheetNum}`, 'ok');
+    },
+    onScanAllSheets: async (onProgress) => {
+      if (!state.pdfDoc) return;
+      const total = state.doc.pageCount || state.pdfDoc.numPages || 1;
+      for (let p = 1; p <= total; p++) {
+        if (state.closedPdfSheets?.has(p)) continue;
+        const pKey = `${state.activePageId || 'none'}:${p}`;
+        if (state.ocrCache[pKey]?.length) continue;
+        onProgress(`Scanning sheet ${p} / ${total} with offline OCR…`);
+        const page = await state.pdfDoc.getPage(p);
+        const vp = page.getViewport({ scale: 1.5 });
+        const off = document.createElement('canvas');
+        off.width = Math.round(vp.width);
+        off.height = Math.round(vp.height);
+        await page.render({ canvasContext: off.getContext('2d'), viewport: vp }).promise;
+        const baseVp = page.getViewport({ scale: 1.0 });
+        state.ocrCache[pKey] = await runSheetOcr(off, baseVp.width, baseVp.height);
+      }
+      toast(`Completed offline OCR scan across ${total} sheets`, 'ok');
+    },
     onPickOnCanvas: () => {
       if (!state.activePageId) {
         toast('Open a drawing first to pick an example', 'warn');
@@ -2211,7 +2269,17 @@ function openVisionTrainer() {
       saveVisionModels(state.visionModels);
       toast(`AI learned from "${kEnt.text.trim()}"`, 'ok');
     },
-    onSearch: () => findMatchesWithVisionModel(model, state.doc),
+    onSearch: () => {
+      if (state.apiVisionCache[cacheKey]?.length) return state.apiVisionCache[cacheKey];
+      return findMatchesWithVisionModel(model, state.doc, state.ocrCache[cacheKey] || [], sheetNum);
+    },
+    onEditItem: (item, newKey, newDesc) => {
+      model.corrections = model.corrections || {};
+      model.corrections[item.keyText] = { keyText: newKey, descText: newDesc };
+      trainVisionModel(model, { ...item, keyText: newKey, descText: newDesc }, true, state.doc);
+      saveVisionModels(state.visionModels);
+      toast(`Saved correction "${newKey}" — AI model v${model.version} updated`, 'ok');
+    },
     onFeedback: (item, isPositive) => {
       trainVisionModel(model, item, isPositive, state.doc);
       saveVisionModels(state.visionModels);
@@ -2234,18 +2302,19 @@ function openVisionTrainer() {
       state.visionModels[0] = createDefaultVisionModel(model.name);
       saveVisionModels(state.visionModels);
       Object.assign(model, state.visionModels[0]);
+      delete state.apiVisionCache[cacheKey];
       toast('Reset local AI Vision model', 'info');
     },
     onExport: (results) => {
       if (!results?.length) return toast('No matches to export yet', 'warn');
-      const rows = ['Key,Description,Layer,Confidence,Status'];
+      const rows = ['Terminal,Description,Sheet,Status,Confidence'];
       for (const r of results) {
         const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-        rows.push([esc(r.keyText), esc(r.descText), esc(r.layer), `${r.confidence}%`, r.status].join(','));
+        rows.push([esc(r.keyText), esc(r.descText), `P${r.sheetNum || sheetNum}`, r.statusTag || 'ACTIVE', `${r.confidence}%`].join(','));
       }
-      const slug = (state.doc.title || 'vision').replace(/[^a-zA-Z0-9_\-]+/g, '_').toLowerCase();
-      downloadBlob(rows.join('\n'), `${slug}_ai_vision_results.csv`, 'text/csv;charset=utf-8');
-      toast(`Exported ${results.length} AI Vision matches to CSV`, 'ok');
+      const slug = (state.doc.title || 'terminals').replace(/[^a-zA-Z0-9_\-]+/g, '_').toLowerCase();
+      downloadBlob(rows.join('\n'), `${slug}_p${sheetNum}_terminals.csv`, 'text/csv;charset=utf-8');
+      toast(`Exported ${results.length} terminals to CSV`, 'ok');
     },
   });
 }
@@ -2316,10 +2385,11 @@ function openAiCopilot() {
     },
     onAskAllPages: async (q) => {
       const pageDocs = await collectAllPageDocs();
-      const model = state.visionModels?.[0];
-      const matcher = model?.positives?.length
-        ? (d) => findMatchesWithVisionModel(model, d)
-        : null;
+      const model = state.visionModels?.[0] || createDefaultVisionModel();
+      const matcher = (d, entry) => {
+        const key = `${entry?.tabId || state.activePageId || 'none'}:${entry?.sheetNum || 1}`;
+        return findMatchesWithVisionModel(model, d, state.ocrCache[key] || [], entry?.sheetNum || 1);
+      };
       return askAcrossAllPages(q, pageDocs, matcher);
     },
     onJumpToMatch: async (item) => {
