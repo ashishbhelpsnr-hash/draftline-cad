@@ -17,8 +17,14 @@ import {
   openNewDrawingModal,
   openCommandPalette,
   openArrayModal,
+  openAiAssistantModal,
 } from './ui/modals.js';
 import { openUserGuideModal } from './ui/guideModal.js';
+import {
+  analyzeDrawingWithAI,
+  autoClassifyLayersWithAI,
+  interpretNaturalCommand,
+} from './core/aiEngine.js';
 
 import {
   createEmptyDocument,
@@ -54,8 +60,6 @@ import {
   pointInPolygon,
   polygonCentroid,
 } from './core/geometry.js';
-
-const OPEN_SAMPLE_PREF_KEY = 'vektrym.openSampleOnStart';
 
 // ---------------- Application State ----------------
 const state = {
@@ -159,6 +163,7 @@ app.innerHTML = `
       </div>
 
       <div class="topbar-right">
+        <button class="btn-ghost" id="btn-ai" title="Vektrym AI Copilot — Diagnostics, Smart Layers & Plain-English Commands">${ICONS.sparkle}<span>AI</span></button>
         <button class="btn-ghost" id="btn-palette" title="Quick Action Search — type what you want in plain English (Cmd/Ctrl+K)">${ICONS.search}<span>Find</span></button>
         <button class="btn-ghost" id="btn-guide" title="Beginner-Friendly User Guide (F1)">${ICONS.book}<span>Guide</span></button>
         <div class="divider-v"></div>
@@ -259,10 +264,7 @@ app.innerHTML = `
               </button>
             </div>
             <div class="welcome-footer">
-              <label class="welcome-check" title="Choose whether Vektrym opens a sample drawing automatically on launch">
-                <input type="checkbox" id="chk-open-sample-start" />
-                <span>Open sample drawing automatically on startup</span>
-              </label>
+              <span>Supports AutoCAD .DXF, .PDF, .SVG, and .vektrym.json</span>
               <span>Tip: Drop any file anywhere or press <kbd style="font-family:var(--font-mono)">⌘K</kbd></span>
             </div>
           </div>
@@ -817,12 +819,7 @@ function refreshPageTabs() {
 function refreshWelcome() {
   const el = document.querySelector('#welcome-overlay');
   if (!el) return;
-  const show = !state.activePageId;
-  el.classList.toggle('visible', show);
-  const chk = document.querySelector('#chk-open-sample-start');
-  if (chk) {
-    chk.checked = localStorage.getItem(OPEN_SAMPLE_PREF_KEY) === 'true';
-  }
+  el.classList.toggle('visible', !state.activePageId);
 }
 
 function refreshAll() {
@@ -2049,10 +2046,77 @@ function runCommand(raw) {
   if (up === 'OPEN') return document.querySelector('#file-input').click();
   if (up === 'SAVE') return saveProjectJSON();
   if (up === 'SAMPLES') return openSamples();
+  if (up === 'AI' || up === 'COPILOT' || up === 'ASK') return openAiCopilot();
+  if (up === 'AILAYERS' || up === 'CLASSIFY') return runAiClassifyLayers();
   if (up === 'GUIDE' || up === 'HELP') return openGuide();
   if (up === 'DEL' || up === 'DELETE') return inspectorActions.deleteSelected();
 
-  toast(`Unknown command: ${cmd}`, 'warn');
+  const nl = interpretNaturalCommand(cmd);
+  if (nl) {
+    executeAiAction(nl.action);
+    return toast(`AI: ${nl.label}`, 'ok');
+  }
+
+  toast(`Unknown command: ${cmd} (try AI or plain English)`, 'warn');
+}
+
+// ---------------- AI Copilot & Smart Actions ----------------
+function runAiClassifyLayers() {
+  if (!state.activePageId) {
+    toast('Open a drawing first to classify layers', 'warn');
+    return;
+  }
+  pushUndo();
+  const moved = autoClassifyLayersWithAI(state.doc);
+  refreshAll();
+  toast(
+    moved > 0
+      ? `AI organized ${moved} objects into CAD standard layers`
+      : 'All entities are already organized into clean layers',
+    'ok'
+  );
+}
+
+function executeAiAction(action) {
+  if (action === 'optimize') return inspectorActions.smartOptimize();
+  if (action === 'ai_layers') return runAiClassifyLayers();
+  if (action === 'purge') return runPurgeUnused();
+  if (action === 'takeoff') return runQuantityTakeoff();
+  if (action === '3d') return setViewMode('3d');
+  if (action === 'compare') return setViewMode('compare');
+  if (action === '2d') return setViewMode('2d');
+  if (action === 'export') return openExportHub();
+  if (action === 'calibrate') return setTool('calibrate');
+  if (action === 'select_similar') return selectSimilar();
+  if (action === 'toggle_zones') {
+    document.querySelector('#tog-zones')?.click();
+    return;
+  }
+  if (action === 'maximize') return toggleMaximize();
+  if (action === 'minimize') return state.activePageId && minimizePageTab(state.activePageId);
+  if (action === 'close') return state.activePageId && closePageTab(state.activePageId);
+  if (action === 'fit') return vp2d.zoomExtents();
+  if (action.startsWith('tool:')) return setTool(action.slice(5));
+}
+
+function openAiCopilot() {
+  const report = analyzeDrawingWithAI(state.doc);
+  openAiAssistantModal(report, {
+    onAsk: (q) => {
+      const match = interpretNaturalCommand(q);
+      if (!match) {
+        toast(`AI couldn't match "${q}" — try "organize layers", "show in 3d", "clean lines", or "export dxf"`, 'warn');
+        return false;
+      }
+      executeAiAction(match.action);
+      toast(`AI: ${match.label}`, 'ok');
+      return true;
+    },
+    onClassifyLayers: runAiClassifyLayers,
+    onOptimize: () => inspectorActions.smartOptimize(),
+    onPurge: runPurgeUnused,
+    onTakeoff: runQuantityTakeoff,
+  });
 }
 
 // ---------------- Pro CAD Productivity Features ----------------
@@ -2247,6 +2311,8 @@ function openGuide() {
 
 function openPalette() {
   openCommandPalette([
+    { title: 'Vektrym AI Copilot', desc: 'Drawing diagnostics, smart layer sorting & plain-English commands', keywords: 'ai copilot assistant diagnose smart', key: 'AI', run: () => openAiCopilot() },
+    { title: 'AI Smart Classify Layers', desc: 'Automatically sort walls, doors, circles & text into CAD layers', keywords: 'ai layers classify organize sort', key: 'AILAYERS', run: () => runAiClassifyLayers() },
     { title: 'Smart Optimize & Cleanup', desc: 'Remove duplicates, straighten crooked walls & heal micro-gaps', keywords: 'clean fix optimize audit heal', key: 'CLEAN', run: () => inspectorActions.smartOptimize() },
     { title: 'Select Similar Entities', desc: 'Select all objects matching the selected type and layer', keywords: 'select similar batch filter layer', key: 'SS', run: () => selectSimilar() },
     { title: 'Quantity Takeoff / BOQ (CSV)', desc: 'Export total lengths, areas, and circle counts to CSV', keywords: 'takeoff boq schedule quantity area length csv', key: 'TAKEOFF', run: () => runQuantityTakeoff() },
@@ -2501,20 +2567,12 @@ window.addEventListener('keyup', (e) => {
   if (e.code === 'Space') vp2d.spaceDown = false;
 });
 
-// Welcome Screen & Zen Restore Wiring
+// Welcome Screen, AI Button & Zen Restore Wiring
+document.querySelector('#btn-ai')?.addEventListener('click', openAiCopilot);
 document.querySelector('#btn-zen-restore')?.addEventListener('click', () => toggleMaximize(false));
 document.querySelector('#welcome-open')?.addEventListener('click', () => document.querySelector('#file-input').click());
 document.querySelector('#welcome-new')?.addEventListener('click', createBlankDrawing);
 document.querySelector('#welcome-samples')?.addEventListener('click', openSamples);
-document.querySelector('#chk-open-sample-start')?.addEventListener('change', (e) => {
-  localStorage.setItem(OPEN_SAMPLE_PREF_KEY, e.target.checked ? 'true' : 'false');
-  toast(
-    e.target.checked
-      ? 'Will open sample drawing automatically on startup'
-      : 'Will open clean Welcome screen on startup',
-    'info'
-  );
-});
 
 // Drag & Drop File Import
 const dropOverlay = document.querySelector('#drop-overlay');
@@ -2537,13 +2595,5 @@ window.addEventListener('drop', (e) => {
   if (file) handleImportFile(file);
 });
 
-// ---------------- Boot (Respects Startup Preference; Clean Welcome by Default) ----------------
-(async () => {
-  refreshAll();
-  const openSample = localStorage.getItem(OPEN_SAMPLE_PREF_KEY) === 'true';
-  if (openSample) {
-    const initial = SAMPLE_DRAWINGS[0];
-    const bytes = initial.buildPdf();
-    await loadPdfBytes(bytes, initial.name, initial.suggestedScale, initial.pageScales || null);
-  }
-})();
+// ---------------- Boot (Clean Welcome Start Screen) ----------------
+refreshAll();

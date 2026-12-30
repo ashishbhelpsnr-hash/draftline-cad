@@ -447,3 +447,83 @@ export function openArrayModal(unitLabel, onApply) {
     }
   });
 }
+
+/**
+ * AI CAD Assistant Modal (Local Insights, Smart Layering, Natural-Language Copilot)
+ */
+export function openAiAssistantModal(report, callbacks) {
+  const issuesHtml =
+    report.issues.length === 0
+      ? `<div style="padding:10px 12px;border-radius:var(--radius-sm);background:rgba(82,183,136,0.1);border:1px solid rgba(82,183,136,0.28);color:var(--emerald);font-size:11.5px;">✓ Drawing looks clean — no structural or layering issues detected.</div>`
+      : report.issues
+          .map(
+            (it) => `
+          <div style="padding:8px 10px;border-radius:var(--radius-xs);background:var(--bg-elevated);border:1px solid var(--border);font-size:11.5px;display:flex;align-items:center;gap:8px;">
+            <span style="color:${it.severity === 'warn' ? 'var(--coral)' : it.severity === 'tip' ? 'var(--brass)' : 'var(--accent)'};font-weight:600;">${it.severity === 'warn' ? '!' : '✦'}</span>
+            <span>${it.text}</span>
+          </div>`
+          )
+          .join('');
+
+  const { backdrop, close } = createModal(
+    'Vektrym AI Copilot',
+    `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);">
+        <div>
+          <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);">Detected Discipline</div>
+          <div style="font-size:13.5px;font-weight:600;color:var(--accent);margin-top:2px;">${report.discipline}</div>
+        </div>
+        <div style="text-align:right;font-family:var(--font-mono);font-size:11px;color:var(--text-secondary);">
+          <div>${report.counts.total} objects · ${report.layerCount} layers</div>
+          <div>Len ${report.totalLen} ${report.unitLabel} · Area ${report.totalArea} ${report.areaUnit}</div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <div class="section-header"><span>Ask AI (Plain English Command)</span></div>
+        <div style="display:flex;gap:6px;">
+          <input class="ctrl-input" id="ai-ask-input" type="text" placeholder="e.g. 'organize layers', 'show in 3d', 'clean crooked lines', 'export dxf'..." style="flex:1;height:32px;padding:0 10px;" />
+          <button class="btn-primary" id="ai-ask-run" style="height:32px;padding:0 14px;">Run</button>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <div class="section-header"><span>AI Diagnostics</span></div>
+        ${issuesHtml}
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <button class="btn-outline" id="ai-act-layers" style="justify-content:flex-start;padding:8px 10px;height:auto;">
+          <span><strong>✦ Auto-Classify Layers</strong><br><span style="font-size:10px;color:var(--text-secondary)">Sort walls, doors, holes, text</span></span>
+        </button>
+        <button class="btn-outline" id="ai-act-optimize" style="justify-content:flex-start;padding:8px 10px;height:auto;">
+          <span><strong>✦ Smart Optimize</strong><br><span style="font-size:10px;color:var(--text-secondary)">Heal gaps &amp; straighten lines</span></span>
+        </button>
+        <button class="btn-outline" id="ai-act-purge" style="justify-content:flex-start;padding:8px 10px;height:auto;">
+          <span><strong>✦ Purge &amp; Clean</strong><br><span style="font-size:10px;color:var(--text-secondary)">Remove zero-length &amp; empty</span></span>
+        </button>
+        <button class="btn-outline" id="ai-act-takeoff" style="justify-content:flex-start;padding:8px 10px;height:auto;">
+          <span><strong>✦ Quantity Takeoff</strong><br><span style="font-size:10px;color:var(--text-secondary)">Export lengths &amp; areas CSV</span></span>
+        </button>
+      </div>
+    `
+  );
+
+  const askInput = backdrop.querySelector('#ai-ask-input');
+  const submitAsk = () => {
+    const q = askInput.value.trim();
+    if (!q) return;
+    const ok = callbacks.onAsk(q);
+    if (ok) close();
+  };
+  backdrop.querySelector('#ai-ask-run').addEventListener('click', submitAsk);
+  askInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitAsk();
+  });
+  backdrop.querySelector('#ai-act-layers').addEventListener('click', () => { close(); callbacks.onClassifyLayers(); });
+  backdrop.querySelector('#ai-act-optimize').addEventListener('click', () => { close(); callbacks.onOptimize(); });
+  backdrop.querySelector('#ai-act-purge').addEventListener('click', () => { close(); callbacks.onPurge(); });
+  backdrop.querySelector('#ai-act-takeoff').addEventListener('click', () => { close(); callbacks.onTakeoff(); });
+  setTimeout(() => askInput.focus(), 20);
+}
+
