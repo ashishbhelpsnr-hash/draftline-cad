@@ -560,12 +560,26 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
         .filter((s) => Math.abs(s.x - tok.x) <= 35 && s.y <= tok.y + 8 && s.y >= minY)
         .sort((a, b) => b.y - a.y);
       if (children.length >= 1) {
-        for (const ch of children) {
+        const pairMap = { A: 'B', C: 'D', E: 'F', G: 'H' };
+        for (let i = 0; i < children.length; i++) {
+          const ch = children[i];
+          const L = ch.text.trim().toUpperCase();
           terminalIds.add(ch.id);
-          expandedTerminals.push({
-            ...item,
-            tok: { ...ch, text: ch.text.trim().toUpperCase() },
-          });
+          const next = children[i + 1];
+          const nextL = next?.text.trim().toUpperCase();
+          if (pairMap[L] && nextL === pairMap[L]) {
+            terminalIds.add(next.id);
+            expandedTerminals.push({
+              ...item,
+              tok: { ...ch, text: `${L},${nextL}`, altPt: { x: next.x, y: next.y } },
+            });
+            i++;
+          } else {
+            expandedTerminals.push({
+              ...item,
+              tok: { ...ch, text: L },
+            });
+          }
         }
         continue;
       }
