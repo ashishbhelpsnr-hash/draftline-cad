@@ -38,6 +38,57 @@ function createModal(title, bodyHtml, wide = false) {
   return { backdrop, close };
 }
 
+function createAiDrawer(title, bodyHtml, callbacks = {}) {
+  const prev = document.querySelector('#ai-studio-drawer');
+  if (prev) prev.remove();
+
+  const workspace = document.querySelector('.workspace');
+  const inspector = document.querySelector('#inspector');
+  const hadInspector = inspector && !inspector.classList.contains('collapsed');
+  if (hadInspector) inspector.classList.add('collapsed');
+
+  const drawer = document.createElement('aside');
+  drawer.id = 'ai-studio-drawer';
+  drawer.className = 'ai-drawer';
+  drawer.innerHTML = `
+    <div class="ai-drawer-header">
+      <h2>
+        <span style="color:var(--accent);">✦</span>
+        <span class="ai-drawer-title-text">${title}</span>
+      </h2>
+      <div style="display:flex;align-items:center;gap:4px;">
+        <button class="tab-win-btn ai-drawer-extra-btns" id="ai-drawer-wide" title="Toggle wide split view">↔</button>
+        <button class="tab-win-btn" id="ai-drawer-min" title="Minimize/Expand drawer so full drawing is visible">_</button>
+        <button class="tab-win-btn close" id="ai-drawer-close" title="Close AI Studio">${ICONS.close}</button>
+      </div>
+    </div>
+    <div class="ai-drawer-body">${bodyHtml}</div>
+  `;
+
+  const close = () => {
+    drawer.remove();
+    if (hadInspector && inspector) inspector.classList.remove('collapsed');
+    callbacks.onDrawerClose?.();
+    requestAnimationFrame(() => callbacks.onViewportResize?.());
+  };
+
+  drawer.querySelector('#ai-drawer-close').addEventListener('click', close);
+  drawer.querySelector('#ai-drawer-wide')?.addEventListener('click', () => {
+    drawer.classList.toggle('wide');
+    requestAnimationFrame(() => callbacks.onViewportResize?.());
+  });
+  drawer.querySelector('#ai-drawer-min').addEventListener('click', () => {
+    drawer.classList.toggle('minimized');
+    requestAnimationFrame(() => callbacks.onViewportResize?.());
+  });
+
+  if (workspace) workspace.appendChild(drawer);
+  else document.body.appendChild(drawer);
+
+  requestAnimationFrame(() => callbacks.onViewportResize?.());
+  return { backdrop: drawer, close };
+}
+
 export function openExportModal(doc, theme, toast, onBatchDxf) {
   const slug = (doc.title || 'drawing').replace(/[^a-zA-Z0-9_\-]+/g, '_').toLowerCase();
   const { backdrop, close } = createModal(
@@ -465,58 +516,67 @@ export function openAiAssistantModal(report, callbacks) {
           )
           .join('');
 
-  const { backdrop, close } = createModal(
-    'Vektrym AI Copilot',
+  const { backdrop, close } = createAiDrawer(
+    'AI Copilot & Cross-Sheet Q&A',
     `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);">
         <div>
-          <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);">Detected Discipline</div>
-          <div style="font-size:13.5px;font-weight:600;color:var(--accent);margin-top:2px;">${report.discipline}</div>
+          <div style="font-size:9.5px;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);">Discipline</div>
+          <div style="font-size:12.5px;font-weight:600;color:var(--accent);margin-top:1px;">${report.discipline}</div>
         </div>
-        <div style="text-align:right;font-family:var(--font-mono);font-size:11px;color:var(--text-secondary);">
+        <div style="text-align:right;font-family:var(--font-mono);font-size:10px;color:var(--text-secondary);">
           <div>${report.counts.total} objects · ${report.layerCount} layers</div>
-          <div>Len ${report.totalLen} ${report.unitLabel} · Area ${report.totalArea} ${report.areaUnit}</div>
+          <div>${report.counts.texts || 0} labels detected</div>
         </div>
       </div>
 
       <div style="display:flex;flex-direction:column;gap:6px;">
-        <div class="section-header"><span>Ask AI Across All Pages (Plain English)</span></div>
+        <div class="section-header"><span>Ask AI Across All Sheets (Plain English)</span></div>
         <div style="display:flex;gap:6px;">
-          <input class="ctrl-input" id="ai-ask-input" type="text" placeholder="e.g. 'find all rooms', 'where is living salon', 'list terminals', 'how many circles'..." style="flex:1;height:32px;padding:0 10px;" />
-          <button class="btn-primary" id="ai-ask-run" style="height:32px;padding:0 14px;">Ask AI</button>
+          <input class="ctrl-input" id="ai-ask-input" type="text" placeholder="e.g. 'dewatering pump terminals', 'show spare', 'audit'..." style="flex:1;height:30px;padding:0 10px;font-size:11.5px;" />
+          <button class="btn-primary" id="ai-ask-run" style="height:30px;padding:0 12px;">Ask</button>
+        </div>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+          <button class="btn-outline" data-ai-chip="audit all terminals" style="height:22px;padding:0 7px;font-size:10px;">✦ Audit Terminals</button>
+          <button class="btn-outline" data-ai-chip="list spare terminals" style="height:22px;padding:0 7px;font-size:10px;">SPARE Pins</button>
+          <button class="btn-outline" data-ai-chip="list all terminals" style="height:22px;padding:0 7px;font-size:10px;">All Terminals</button>
         </div>
         <div id="ai-qa-wrap" style="display:none;flex-direction:column;gap:6px;margin-top:2px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:var(--radius-xs);background:rgba(72,169,230,0.10);border:1px solid rgba(72,169,230,0.28);font-size:11.5px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:var(--radius-xs);background:rgba(72,169,230,0.10);border:1px solid rgba(72,169,230,0.28);font-size:11px;">
             <span id="ai-qa-answer" style="color:var(--text-primary);"></span>
-            <button class="btn-outline" id="ai-qa-export" style="height:24px;padding:0 8px;font-size:10.5px;flex-shrink:0;">Export CSV</button>
+            <button class="btn-outline" id="ai-qa-export" style="height:22px;padding:0 8px;font-size:10px;flex-shrink:0;">Export CSV</button>
           </div>
-          <div id="ai-qa-results" style="max-height:175px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);"></div>
+          <div id="ai-qa-results" style="max-height:280px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);"></div>
         </div>
       </div>
 
       <div style="display:flex;flex-direction:column;gap:6px;">
-        <div class="section-header"><span>AI Diagnostics</span></div>
+        <button class="btn-primary" id="ai-act-vision" style="justify-content:center;height:34px;">
+          ✦ Open AI Vision Terminal Trainer &amp; Verifier
+        </button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <div class="section-header"><span>Quick CAD Diagnostics</span></div>
         ${issuesHtml}
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-        <button class="btn-primary" id="ai-act-vision" style="grid-column:span 2;justify-content:center;height:34px;">
-          ✦ AI Vision Trainer — Teach from Drawing Examples &amp; Self-Train
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        <button class="btn-outline" id="ai-act-layers" style="justify-content:flex-start;padding:7px 9px;height:auto;">
+          <span><strong>✦ Classify Layers</strong><br><span style="font-size:9.5px;color:var(--text-secondary)">Sort geometry &amp; text</span></span>
         </button>
-        <button class="btn-outline" id="ai-act-layers" style="justify-content:flex-start;padding:8px 10px;height:auto;">
-          <span><strong>✦ Auto-Classify Layers</strong><br><span style="font-size:10px;color:var(--text-secondary)">Sort walls, doors, holes, text</span></span>
+        <button class="btn-outline" id="ai-act-optimize" style="justify-content:flex-start;padding:7px 9px;height:auto;">
+          <span><strong>✦ Smart Optimize</strong><br><span style="font-size:9.5px;color:var(--text-secondary)">Heal gaps &amp; snap</span></span>
         </button>
-        <button class="btn-outline" id="ai-act-optimize" style="justify-content:flex-start;padding:8px 10px;height:auto;">
-          <span><strong>✦ Smart Optimize</strong><br><span style="font-size:10px;color:var(--text-secondary)">Heal gaps &amp; straighten lines</span></span>
+        <button class="btn-outline" id="ai-act-purge" style="justify-content:flex-start;padding:7px 9px;height:auto;">
+          <span><strong>✦ Purge &amp; Clean</strong><br><span style="font-size:9.5px;color:var(--text-secondary)">Remove noise</span></span>
         </button>
-        <button class="btn-outline" id="ai-act-purge" style="justify-content:flex-start;padding:8px 10px;height:auto;">
-          <span><strong>✦ Purge &amp; Clean</strong><br><span style="font-size:10px;color:var(--text-secondary)">Remove zero-length &amp; empty</span></span>
-        </button>
-        <button class="btn-outline" id="ai-act-takeoff" style="justify-content:flex-start;padding:8px 10px;height:auto;">
-          <span><strong>✦ Quantity Takeoff</strong><br><span style="font-size:10px;color:var(--text-secondary)">Export lengths &amp; areas CSV</span></span>
+        <button class="btn-outline" id="ai-act-takeoff" style="justify-content:flex-start;padding:7px 9px;height:auto;">
+          <span><strong>✦ Quantity Takeoff</strong><br><span style="font-size:9.5px;color:var(--text-secondary)">Export lengths CSV</span></span>
         </button>
       </div>
-    `
+    `,
+    callbacks
   );
 
   const askInput = backdrop.querySelector('#ai-ask-input');
@@ -528,13 +588,9 @@ export function openAiAssistantModal(report, callbacks) {
   const submitAsk = async () => {
     const q = askInput.value.trim();
     if (!q) return;
-    // Check if it's a pure UI/tool command first
-    if (callbacks.onTryCommand && callbacks.onTryCommand(q)) {
-      close();
-      return;
-    }
+    if (callbacks.onTryCommand && callbacks.onTryCommand(q)) return;
     qaWrap.style.display = 'flex';
-    qaAnswer.textContent = 'Sifting through all pages…';
+    qaAnswer.textContent = 'Sifting cleanly through all sheets…';
     qaResults.innerHTML = '';
 
     const res = await callbacks.onAskAllPages(q);
@@ -547,28 +603,34 @@ export function openAiAssistantModal(report, callbacks) {
     }
 
     qaResults.innerHTML = lastMatches
+      .slice(0, 300)
       .map(
         (m, idx) => `
-        <div class="qa-row" data-qa-idx="${idx}" style="display:grid;grid-template-columns:64px 1fr 1.2fr auto;gap:8px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--border);font-size:11px;cursor:pointer;" title="Click to jump to ${m.pageLabel}">
+        <div class="qa-row vt-row" data-qa-idx="${idx}" style="display:grid;grid-template-columns:56px 1fr 1.2fr auto;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border);font-size:10.5px;cursor:pointer;" title="Click to jump to ${m.pageLabel} (sheet remains visible)">
           <span class="page-tab-badge" style="text-align:center;">${m.pageLabel}</span>
           <strong style="font-family:var(--font-mono);color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${m.primary}</strong>
           <span style="color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${m.secondary}</span>
-          <span style="font-family:var(--font-mono);font-size:10px;color:var(--accent);">Go →</span>
+          <span style="font-family:var(--font-mono);font-size:9.5px;color:var(--accent);">${m.badge || 'Go →'}</span>
         </div>`
       )
       .join('');
 
     qaResults.querySelectorAll('[data-qa-idx]').forEach((row) => {
       row.addEventListener('click', () => {
+        qaResults.querySelectorAll('.active-row').forEach((r) => r.classList.remove('active-row'));
+        row.classList.add('active-row');
         const item = lastMatches[Number(row.dataset.qaIdx)];
-        if (item) {
-          close();
-          callbacks.onJumpToMatch(item);
-        }
+        if (item) callbacks.onJumpToMatch(item);
       });
     });
   };
 
+  backdrop.querySelectorAll('[data-ai-chip]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      askInput.value = chip.dataset.aiChip;
+      submitAsk();
+    });
+  });
   backdrop.querySelector('#ai-qa-export').addEventListener('click', () => {
     callbacks.onExportQa(lastMatches);
   });
@@ -576,16 +638,16 @@ export function openAiAssistantModal(report, callbacks) {
   askInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submitAsk();
   });
-  backdrop.querySelector('#ai-act-vision').addEventListener('click', () => { close(); callbacks.onOpenVision(); });
-  backdrop.querySelector('#ai-act-layers').addEventListener('click', () => { close(); callbacks.onClassifyLayers(); });
-  backdrop.querySelector('#ai-act-optimize').addEventListener('click', () => { close(); callbacks.onOptimize(); });
-  backdrop.querySelector('#ai-act-purge').addEventListener('click', () => { close(); callbacks.onPurge(); });
-  backdrop.querySelector('#ai-act-takeoff').addEventListener('click', () => { close(); callbacks.onTakeoff(); });
+  backdrop.querySelector('#ai-act-vision').addEventListener('click', () => { callbacks.onOpenVision(); });
+  backdrop.querySelector('#ai-act-layers').addEventListener('click', () => { callbacks.onClassifyLayers(); });
+  backdrop.querySelector('#ai-act-optimize').addEventListener('click', () => { callbacks.onOptimize(); });
+  backdrop.querySelector('#ai-act-purge').addEventListener('click', () => { callbacks.onPurge(); });
+  backdrop.querySelector('#ai-act-takeoff').addEventListener('click', () => { callbacks.onTakeoff(); });
   setTimeout(() => askInput.focus(), 20);
 }
 
 /**
- * Local AI Vision Trainer Modal (Hybrid PDF + SHX OCR + Optional Vision API + ✓/✕/Edit Self-Training)
+ * Split-Screen AI Vision Trainer Drawer (Unobstructed Canvas + Live Tethers + Safety Gate)
  */
 export function openVisionTrainerModal(doc, model, callbacks) {
   const sheetNum = doc?.activePage || 1;
@@ -602,76 +664,89 @@ export function openVisionTrainerModal(doc, model, callbacks) {
     .map((t) => `<option value="${t.id}">${t.label}</option>`)
     .join('');
 
-  const { backdrop, close } = createModal(
-    'Vektrym AI Vision Trainer (Hybrid OCR + Self-Learning)',
+  const { backdrop } = createAiDrawer(
+    `AI Vision Studio · Sheet P${sheetNum}/${pageCount}`,
     `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);">
-        <div>
-          <div style="font-size:12px;font-weight:600;color:var(--text-primary);">${model.name} · Sheet P${sheetNum}/${pageCount}</div>
-          <div id="vt-stats" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-secondary);margin-top:2px;"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);">
+        <div style="min-width:0;">
+          <div style="font-size:11.5px;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${model.name}</div>
+          <div id="vt-stats" style="font-family:var(--font-mono);font-size:10px;color:var(--text-secondary);margin-top:2px;"></div>
         </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn-outline" id="vt-api-toggle" style="height:26px;padding:0 9px;font-size:11px;" title="Optional Gemini Vision API key for dense sheets">API Key</button>
-          <button class="btn-outline" id="vt-reset" style="height:26px;padding:0 9px;font-size:11px;">Reset</button>
+        <div style="display:flex;gap:4px;flex-shrink:0;">
+          <button class="btn-outline" id="vt-api-toggle" style="height:24px;padding:0 7px;font-size:10px;" title="Optional Gemini Vision API key">API</button>
+          <button class="btn-outline" id="vt-reset" style="height:24px;padding:0 7px;font-size:10px;">Reset</button>
         </div>
       </div>
 
-      <div id="vt-api-box" style="display:none;gap:6px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);">
-        <input class="ctrl-input" id="vt-api-key" type="password" placeholder="Optional Gemini Vision API key (saved locally)" value="${callbacks.getApiKey?.() || ''}" style="flex:1;height:28px;padding:0 8px;font-size:11px;" />
-        <button class="btn-primary" id="vt-api-save" style="height:28px;padding:0 10px;font-size:11px;">Save</button>
-        <button class="btn-outline" id="vt-api-scan" style="height:28px;padding:0 10px;font-size:11px;">Run Vision API</button>
+      <div id="vt-api-box" style="display:none;gap:5px;align-items:center;padding:7px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);">
+        <input class="ctrl-input" id="vt-api-key" type="password" placeholder="Optional Gemini Vision API key" value="${callbacks.getApiKey?.() || ''}" style="flex:1;height:26px;padding:0 8px;font-size:10.5px;" />
+        <button class="btn-primary" id="vt-api-save" style="height:26px;padding:0 8px;font-size:10.5px;">Save</button>
+        <button class="btn-outline" id="vt-api-scan" style="height:26px;padding:0 8px;font-size:10.5px;">Run</button>
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <div class="section-header" style="margin:0;"><span>1. Teach Example &amp; Sheet TB Prefix</span></div>
-          <div style="display:inline-flex;align-items:center;gap:5px;">
-            <span style="font-size:10.5px;color:var(--text-secondary);">TB Prefix:</span>
-            <input class="ctrl-input mono" id="vt-prefix-inp" type="text" value="${model.sheetPrefixes?.[sheetNum] ?? detectedPrefix}" placeholder="e.g. TBOP1, TBF" style="width:94px;height:24px;padding:0 7px;font-size:11px;" />
-            <button class="btn-outline" id="vt-prefix-apply" style="height:24px;padding:0 8px;font-size:10.5px;">Set</button>
+      <div style="display:flex;flex-direction:column;gap:7px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+          <div class="section-header" style="margin:0;"><span>1. Teach on Live Sheet</span></div>
+          <div style="display:inline-flex;align-items:center;gap:4px;">
+            <span style="font-size:10px;color:var(--text-secondary);">Block:</span>
+            <input class="ctrl-input mono" id="vt-prefix-inp" type="text" value="${model.sheetPrefixes?.[sheetNum] ?? detectedPrefix}" placeholder="TBOP1 / X10" style="width:76px;height:22px;padding:0 6px;font-size:10.5px;" />
+            <button class="btn-outline" id="vt-prefix-apply" style="height:22px;padding:0 7px;font-size:10px;">Set</button>
           </div>
         </div>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-          <button class="btn-primary" id="vt-pick-canvas" style="height:28px;padding:0 10px;font-size:11px;">⊕ Pick Example on Drawing</button>
-          <button class="btn-outline" id="vt-ocr-sheet" style="height:28px;padding:0 10px;font-size:11px;color:var(--accent);" title="Read AutoCAD SHX vector-stroke labels on this sheet offline">✦ Scan Sheet (OCR)</button>
-          ${pageCount > 1 ? `<button class="btn-outline" id="vt-ocr-all" style="height:28px;padding:0 10px;font-size:11px;color:var(--brass);" title="Scan all ${pageCount} sheets and cache results">✦ Scan All (${pageCount})</button>` : ''}
+        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+          <button class="btn-primary" id="vt-pick-canvas" style="height:26px;padding:0 9px;font-size:10.5px;" title="Drawing stays visible — click Terminal then Description on canvas">⊕ Pick on Drawing</button>
+          <button class="btn-outline" id="vt-ocr-sheet" style="height:26px;padding:0 8px;font-size:10.5px;color:var(--accent);" title="Read outlined vector text on this sheet offline">✦ Scan OCR</button>
+          ${pageCount > 1 ? `<button class="btn-outline" id="vt-audit-all" style="height:26px;padding:0 8px;font-size:10.5px;color:var(--emerald);" title="Cross-check all sheets for missing or conflicting terminals">✦ Audit (${pageCount})</button>` : ''}
         </div>
-        <div id="vt-progress" style="display:none;font-family:var(--font-mono);font-size:10.5px;color:var(--accent);"></div>
-        <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:6px;align-items:center;">
-          <select class="ctrl-select" id="vt-seed-key" title="Pick key text from drawing" style="min-width:0;width:100%;">
-            <option value="">— Select Terminal / Key —</option>
+        <div id="vt-progress" style="display:none;font-family:var(--font-mono);font-size:10px;color:var(--accent);"></div>
+        <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:5px;align-items:center;">
+          <select class="ctrl-select" id="vt-seed-key" title="Pick key text from drawing" style="min-width:0;width:100%;height:26px;font-size:10.5px;">
+            <option value="">— Terminal —</option>
             ${textOptions}
           </select>
-          <select class="ctrl-select" id="vt-seed-desc" title="Optional associated description" style="min-width:0;width:100%;">
-            <option value="">— Optional Description —</option>
+          <select class="ctrl-select" id="vt-seed-desc" title="Optional associated description" style="min-width:0;width:100%;height:26px;font-size:10.5px;">
+            <option value="">— Description —</option>
             ${textOptions}
           </select>
-          <button class="btn-outline" id="vt-add-seed" style="height:28px;padding:0 10px;">+ Teach</button>
+          <button class="btn-outline" id="vt-add-seed" style="height:26px;padding:0 8px;font-size:10.5px;">+ Teach</button>
         </div>
       </div>
 
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:6px;">
-          <div class="segmented" style="padding:1px;">
-            <button class="seg-btn active" data-vtfilter="all" style="height:22px;padding:0 8px;font-size:10.5px;">All</button>
-            <button class="seg-btn" data-vtfilter="ACTIVE" style="height:22px;padding:0 8px;font-size:10.5px;">Active</button>
-            <button class="seg-btn" data-vtfilter="SPARE" style="height:22px;padding:0 8px;font-size:10.5px;">SPARE</button>
-          </div>
-          <span id="vt-counts" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-secondary);"></span>
+      <div id="vt-safety-bar" class="vt-safety-bar"></div>
+      <div id="vt-audit-box" style="display:none;flex-direction:column;gap:5px;padding:8px 9px;border:1px solid var(--border);border-radius:var(--radius-xs);background:var(--bg-elevated);max-height:140px;overflow-y:auto;font-size:10.5px;"></div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+        <div class="segmented" style="padding:1px;">
+          <button class="seg-btn active" data-vtfilter="all" style="height:21px;padding:0 7px;font-size:10px;">All</button>
+          <button class="seg-btn" data-vtfilter="review" style="height:21px;padding:0 7px;font-size:10px;">Review ⚠</button>
+          <button class="seg-btn" data-vtfilter="ACTIVE" style="height:21px;padding:0 7px;font-size:10px;">Active</button>
+          <button class="seg-btn" data-vtfilter="SPARE" style="height:21px;padding:0 7px;font-size:10px;">SPARE</button>
         </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn-outline" id="vt-search" style="height:26px;padding:0 10px;font-size:11px;">Refresh</button>
-          <button class="btn-outline" id="vt-export" style="height:26px;padding:0 10px;font-size:11px;">Export CSV</button>
+        <div style="display:flex;gap:5px;">
+          <button class="btn-outline" id="vt-search" style="height:24px;padding:0 8px;font-size:10px;">Refresh</button>
+          <button class="btn-primary" id="vt-export" style="height:24px;padding:0 9px;font-size:10px;">Export Schedule</button>
         </div>
       </div>
 
-      <div id="vt-results" style="max-height:230px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);"></div>
-    `
+      <div id="vt-export-gate" style="display:none;flex-direction:column;gap:6px;padding:8px 10px;border-radius:var(--radius-xs);border:1px solid rgba(245,158,11,0.55);background:rgba(245,158,11,0.12);font-size:10.5px;">
+        <strong style="color:var(--brass);">⚠ Safety Check Before Export</strong>
+        <span id="vt-gate-msg" style="color:var(--text-primary);"></span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn-primary" id="vt-exp-verified" style="height:24px;padding:0 8px;font-size:10px;">Export Verified Only</button>
+          <button class="btn-outline" id="vt-exp-flagged" style="height:24px;padding:0 8px;font-size:10px;">Export Full Draft + Review Flags</button>
+          <button class="btn-outline" id="vt-exp-cancel" style="height:24px;padding:0 7px;font-size:10px;">Cancel</button>
+        </div>
+      </div>
+
+      <div id="vt-results" style="flex:1;min-height:190px;max-height:46vh;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-elevated);"></div>
+    `,
+    callbacks
   );
 
   let currentResults = [];
   let filterMode = 'all';
   let editingIdx = -1;
+  let activeRowId = null;
 
   const setProgress = (msg) => {
     const el = backdrop.querySelector('#vt-progress');
@@ -686,25 +761,40 @@ export function openVisionTrainerModal(doc, model, callbacks) {
 
   const refreshView = () => {
     const statsEl = backdrop.querySelector('#vt-stats');
-    const offsetPos = model.positives.filter((p) => p.descText && (Math.abs(p.dx) > 1 || Math.abs(p.dy) > 1));
+    const offsetPos = model.positives.filter((p) => (p.sheetNum || 1) === sheetNum && p.descText && (Math.abs(p.dx) > 1 || Math.abs(p.dy) > 1));
     const offsetStr = offsetPos.length
       ? ` · Offset (${Math.round(offsetPos.reduce((a, p) => a + p.dx, 0) / offsetPos.length)}, ${Math.round(offsetPos.reduce((a, p) => a + p.dy, 0) / offsetPos.length)})`
       : '';
-    statsEl.textContent = `Model v${model.version || 1} · ${model.positives.length} verified ✓ · ${model.negatives.length} rejected ✕${offsetStr}`;
+    statsEl.textContent = `v${model.version || 1} · ${model.positives.length} ✓ · ${model.negatives.length} ✕${offsetStr}`;
 
-    currentResults = callbacks.onSearch();
-    const activeCount = currentResults.filter((r) => r.statusTag !== 'SPARE').length;
-    const spareCount = currentResults.filter((r) => r.statusTag === 'SPARE').length;
-    backdrop.querySelector('#vt-counts').textContent = `${activeCount} Active · ${spareCount} SPARE`;
+    currentResults = callbacks.onSearch() || [];
+    const verifiedCount = currentResults.filter((r) => !r.needsReview && r.descText !== '—').length;
+    const reviewCount = currentResults.filter((r) => r.needsReview && r.descText !== '—').length;
+    const missingCount = currentResults.filter((r) => !r.descText || r.descText === '—').length;
 
-    const visible =
-      filterMode === 'all'
-        ? currentResults
-        : currentResults.filter((r) => r.statusTag === filterMode);
+    const safetyEl = backdrop.querySelector('#vt-safety-bar');
+    if (currentResults.length === 0) {
+      safetyEl.className = 'vt-safety-bar';
+      safetyEl.innerHTML = `<span style="color:var(--text-secondary);">No terminals on P${sheetNum} yet. Click <strong>⊕ Pick</strong> or <strong>✦ Scan OCR</strong>.</span>`;
+    } else if (reviewCount === 0 && missingCount === 0) {
+      safetyEl.className = 'vt-safety-bar safe';
+      safetyEl.innerHTML = `<span>✓ <strong>${verifiedCount}/${currentResults.length}</strong> high-confidence matches</span><span style="font-family:var(--font-mono);color:var(--emerald);">READY</span>`;
+    } else {
+      safetyEl.className = 'vt-safety-bar warn';
+      safetyEl.innerHTML = `<span><strong>${verifiedCount}</strong> OK · <strong>${reviewCount}</strong> review ⚠ · <strong>${missingCount}</strong> unassigned</span><span style="font-family:var(--font-mono);color:var(--brass);">CHECK BEFORE USE</span>`;
+    }
+
+    const visible = currentResults.filter((r) => {
+      if (filterMode === 'all') return true;
+      if (filterMode === 'review') return r.needsReview || !r.descText || r.descText === '—';
+      return r.statusTag === filterMode;
+    });
+
+    callbacks.onTethersChange?.(visible, activeRowId);
 
     const resEl = backdrop.querySelector('#vt-results');
     if (visible.length === 0) {
-      resEl.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:11.5px;">No terminals detected yet. Click <strong>Scan Sheet (OCR)</strong> for SHX stroke text, or <strong>Pick Example on Drawing</strong>.</div>`;
+      resEl.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:11px;">No rows match this filter. Try <strong>All</strong>, <strong>✦ Scan OCR</strong>, or <strong>⊕ Pick on Drawing</strong>.</div>`;
       return;
     }
 
@@ -723,33 +813,35 @@ export function openVisionTrainerModal(doc, model, callbacks) {
     resEl.innerHTML =
       `<datalist id="vt-desc-list">${descOptionsHtml}</datalist>` +
       visible
-      .map((r) => {
-        const idx = currentResults.indexOf(r);
-        if (editingIdx === idx) {
+        .map((r) => {
+          const idx = currentResults.indexOf(r);
+          if (editingIdx === idx) {
+            return `
+              <div class="vt-row" style="display:grid;grid-template-columns:86px 1fr auto;gap:5px;align-items:center;padding:6px 7px;border-bottom:1px solid var(--border);background:var(--bg-active);">
+                <input class="ctrl-input mono" id="vt-edit-key" value="${r.keyText}" style="height:24px;padding:0 5px;font-size:10.5px;" />
+                <input class="ctrl-input" id="vt-edit-desc" list="vt-desc-list" value="${r.descText}" placeholder="Type or pick description…" style="height:24px;padding:0 6px;font-size:10.5px;" />
+                <span style="display:flex;gap:3px;">
+                  <button class="btn-primary" id="vt-edit-save" style="height:24px;padding:0 7px;font-size:10px;">Save</button>
+                  <button class="btn-outline" id="vt-edit-cancel" style="height:24px;padding:0 6px;font-size:10px;">Esc</button>
+                </span>
+              </div>`;
+          }
+          const isUnassigned = !r.descText || r.descText === '—';
+          const statusColor = isUnassigned ? 'var(--coral)' : r.status === 'verified' || (!r.needsReview && r.confidence >= 92) ? 'var(--emerald)' : 'var(--brass)';
+          const isAct = activeRowId && r.id === activeRowId;
           return `
-            <div class="vt-row" style="display:grid;grid-template-columns:105px 1fr auto;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border);background:var(--bg-active);">
-              <input class="ctrl-input mono" id="vt-edit-key" value="${r.keyText}" style="height:24px;padding:0 6px;font-size:11px;" />
-              <input class="ctrl-input" id="vt-edit-desc" list="vt-desc-list" value="${r.descText}" placeholder="Type or pick correct description…" style="height:24px;padding:0 6px;font-size:11px;" />
-              <span style="display:flex;gap:4px;">
-                <button class="btn-primary" id="vt-edit-save" style="height:24px;padding:0 8px;font-size:10.5px;" title="Save and teach AI where descriptions are located">Save &amp; Teach</button>
-                <button class="btn-outline" id="vt-edit-cancel" style="height:24px;padding:0 7px;font-size:10.5px;">Esc</button>
+            <div class="vt-row ${isAct ? 'active-row' : ''}" data-vt-idx="${idx}" style="display:grid;grid-template-columns:86px 1fr 44px 72px;gap:5px;align-items:center;padding:5px 8px;border-bottom:1px solid var(--border);font-size:11px;cursor:pointer;" title="Click to focus on drawing · ${r.basis || 'AI'} (${r.confidence}%)">
+              <strong style="font-family:var(--font-mono);color:${statusColor};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.keyText}">${r.keyText}</strong>
+              <span style="color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.descText}">${r.descText}</span>
+              <span style="font-family:var(--font-mono);font-size:9px;color:${statusColor};text-align:center;border:1px solid ${statusColor};border-radius:3px;padding:1px 2px;">${isUnassigned ? 'MISS' : r.statusTag === 'SPARE' ? 'SPARE' : `${r.confidence}%`}</span>
+              <span style="display:flex;justify-content:flex-end;gap:1px;">
+                <button class="tab-win-btn" data-vt-edit="${idx}" title="Edit & train AI">✎</button>
+                <button class="tab-win-btn" data-vt-ok="${idx}" title="Verify match (+)" style="color:var(--emerald);font-weight:700;">✓</button>
+                <button class="tab-win-btn close" data-vt-bad="${idx}" title="Reject (−)" style="color:var(--coral);font-weight:700;">✕</button>
               </span>
             </div>`;
-        }
-        const badgeColor = r.statusTag === 'SPARE' ? 'var(--brass)' : 'var(--emerald)';
-        return `
-          <div class="vt-row" data-vt-idx="${idx}" style="display:grid;grid-template-columns:110px 1fr 52px 84px;gap:6px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--border);font-size:11.5px;cursor:pointer;">
-            <strong style="font-family:var(--font-mono);color:${r.status === 'verified' ? 'var(--emerald)' : 'var(--text-primary)'};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.keyText}">${r.keyText}</strong>
-            <span style="color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${r.descText}">${r.descText}</span>
-            <span style="font-family:var(--font-mono);font-size:9.5px;color:${badgeColor};text-align:center;border:1px solid ${badgeColor};border-radius:3px;padding:1px 3px;">${r.statusTag}</span>
-            <span style="display:flex;justify-content:flex-end;gap:2px;">
-              <button class="tab-win-btn" data-vt-edit="${idx}" title="Edit terminal or description (trains AI)">✎</button>
-              <button class="tab-win-btn" data-vt-ok="${idx}" title="Accurate — train AI (+)" style="color:var(--emerald);font-weight:700;">✓</button>
-              <button class="tab-win-btn close" data-vt-bad="${idx}" title="Wrong — train AI (−)" style="color:var(--coral);font-weight:700;">✕</button>
-            </span>
-          </div>`;
-      })
-      .join('');
+        })
+        .join('');
 
     if (editingIdx !== -1) {
       const saveEdit = () => {
@@ -778,10 +870,20 @@ export function openVisionTrainerModal(doc, model, callbacks) {
     }
 
     resEl.querySelectorAll('[data-vt-idx]').forEach((row) => {
+      row.addEventListener('pointerenter', () => {
+        const item = currentResults[Number(row.dataset.vtIdx)];
+        if (item) callbacks.onTethersChange?.(visible, item.id);
+      });
       row.addEventListener('click', (e) => {
         if (e.target.closest('button')) return;
         const item = currentResults[Number(row.dataset.vtIdx)];
-        if (item) callbacks.onFocusItem(item);
+        if (item) {
+          activeRowId = item.id;
+          resEl.querySelectorAll('.active-row').forEach((r) => r.classList.remove('active-row'));
+          row.classList.add('active-row');
+          callbacks.onTethersChange?.(visible, activeRowId);
+          callbacks.onFocusItem(item);
+        }
       });
     });
     resEl.querySelectorAll('[data-vt-edit]').forEach((btn) => {
@@ -849,21 +951,20 @@ export function openVisionTrainerModal(doc, model, callbacks) {
   });
 
   backdrop.querySelector('#vt-ocr-sheet').addEventListener('click', async () => {
-    setProgress('Running offline OCR on sheet (reading SHX vector strokes)…');
+    setProgress('Scanning outlined vector labels (upright + 90° vertical)…');
     try {
-      await callbacks.onScanSheetOcr();
+      await callbacks.onScanSheetOcr({ includeRotated90: textEnts.length < 18 });
       const updatedPrefix = callbacks.getDetectedPrefix?.();
       if (updatedPrefix && !backdrop.querySelector('#vt-prefix-inp').value.trim()) {
         backdrop.querySelector('#vt-prefix-inp').value = updatedPrefix;
       }
-      // Repopulate dropdowns with newly OCR-discovered labels
       const freshOcr = callbacks.getOcrWords?.() || [];
       const freshHtml = [
         ...textEnts.map((t) => `<option value="${t.id}">${t.text.trim().slice(0, 44)} (${t.layer || '0'})</option>`),
         ...freshOcr.slice(0, 120).map((w) => `<option value="${w.id}">${w.text.trim().slice(0, 44)} (OCR)</option>`),
       ].slice(0, 200).join('');
-      backdrop.querySelector('#vt-seed-key').innerHTML = `<option value="">— Select Terminal / Key —</option>${freshHtml}`;
-      backdrop.querySelector('#vt-seed-desc').innerHTML = `<option value="">— Optional Description —</option>${freshHtml}`;
+      backdrop.querySelector('#vt-seed-key').innerHTML = `<option value="">— Terminal —</option>${freshHtml}`;
+      backdrop.querySelector('#vt-seed-desc').innerHTML = `<option value="">— Description —</option>${freshHtml}`;
       setProgress('');
       refreshView();
     } catch (err) {
@@ -871,14 +972,32 @@ export function openVisionTrainerModal(doc, model, callbacks) {
     }
   });
 
-  backdrop.querySelector('#vt-ocr-all')?.addEventListener('click', async () => {
-    await callbacks.onScanAllSheets((msg) => setProgress(msg));
-    setProgress('');
-    refreshView();
+  backdrop.querySelector('#vt-audit-all')?.addEventListener('click', async () => {
+    setProgress('Auditing all sheets for cross-sheet conflicts & unverified terminals…');
+    try {
+      const audit = await callbacks.onAuditAll?.();
+      setProgress('');
+      const box = backdrop.querySelector('#vt-audit-box');
+      box.style.display = 'flex';
+      if (!audit) return;
+      const conflictHtml = audit.conflicts
+        .slice(0, 12)
+        .map(
+          (c) =>
+            `<div style="color:var(--coral);">⛔ <strong>${c.keyText}</strong>: ${c.variants.map((v) => `P${v.sheetNum}="${v.descText}"`).join(' vs ')}</div>`
+        )
+        .join('');
+      box.innerHTML = `
+        <div><strong>Audit (${audit.total} pins across document):</strong> ${audit.verifiedCount} ✓ · ${audit.reviewCount} review ⚠ · ${audit.missingCount} unassigned · <strong>${audit.conflictCount} conflicts ⛔</strong></div>
+        ${conflictHtml || `<div style="color:var(--emerald);">✓ Zero cross-sheet naming conflicts detected.</div>`}
+      `;
+    } catch (err) {
+      setProgress(`Audit error: ${err.message}`);
+    }
   });
 
+  // Pick Example keeps drawer docked so user can view & pick directly on live sheet!
   backdrop.querySelector('#vt-pick-canvas').addEventListener('click', () => {
-    close();
     callbacks.onPickOnCanvas();
   });
 
@@ -898,15 +1017,35 @@ export function openVisionTrainerModal(doc, model, callbacks) {
     callbacks.onReset();
     refreshView();
   });
+
+  const gateBox = backdrop.querySelector('#vt-export-gate');
   backdrop.querySelector('#vt-export').addEventListener('click', () => {
-    callbacks.onExport(currentResults);
+    if (!currentResults.length) return callbacks.onExport(currentResults, 'all');
+    const unverified = currentResults.filter((r) => r.needsReview || !r.descText || r.descText === '—');
+    if (unverified.length > 0) {
+      backdrop.querySelector('#vt-gate-msg').textContent = `${unverified.length} of ${currentResults.length} terminal(s) require human review (OCR / unassigned / <92%). Never issue unverified rows directly into field termination without checking.`;
+      gateBox.style.display = 'flex';
+    } else {
+      callbacks.onExport(currentResults, 'all');
+    }
+  });
+  backdrop.querySelector('#vt-exp-verified').addEventListener('click', () => {
+    gateBox.style.display = 'none';
+    callbacks.onExport(currentResults.filter((r) => !r.needsReview && r.descText && r.descText !== '—'), 'verified');
+  });
+  backdrop.querySelector('#vt-exp-flagged').addEventListener('click', () => {
+    gateBox.style.display = 'none';
+    callbacks.onExport(currentResults, 'flagged');
+  });
+  backdrop.querySelector('#vt-exp-cancel').addEventListener('click', () => {
+    gateBox.style.display = 'none';
   });
 
   refreshView();
 
-  // Auto-scan SHX vector-stroke text on PDF sheets if not yet OCR-cached
-  if (ocrWords.length === 0 && callbacks.hasRefCanvas?.()) {
-    setTimeout(() => backdrop.querySelector('#vt-ocr-sheet')?.click(), 60);
+  // Automatically trigger OCR ONLY for pure vector-path PDFs with very little embedded text/annotations
+  if (textEnts.length < 18 && ocrWords.length === 0 && callbacks.hasRefCanvas?.()) {
+    setTimeout(() => backdrop.querySelector('#vt-ocr-sheet')?.click(), 80);
   }
 }
 

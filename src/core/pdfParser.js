@@ -23,7 +23,7 @@ import {
 
 // Register bundled PDF.js worker handler so zero external worker fetch is needed
 globalThis.pdfjsWorker = pdfjsWorker;
-pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`;
+pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env?.BASE_URL || '/'}pdf.worker.min.mjs`;
 
 const OPS = pdfjsLib.OPS;
 const DrawOPS = {
@@ -482,6 +482,10 @@ export async function parsePdfPage(pdfDoc, pageNum = 1, renderScale = 2.0) {
         if (!str) continue;
         const t = item.transform; // [a, b, c, d, e, f]
         const pos = toCadRaw(t[4], t[5]);
+        const dupNative = rawEntities.some(
+          (e) => e.type === 'TEXT' && Math.hypot(e.x - pos.x, e.y - pos.y) < 3 && e.text === str
+        );
+        if (dupNative) continue;
         const height = Math.max(4, Math.hypot(t[2], t[3]) || item.height || 8);
         const rotation = Math.atan2(t[1], t[0]);
         rawEntities.push({
@@ -505,19 +509,21 @@ export async function parsePdfPage(pdfDoc, pageNum = 1, renderScale = 2.0) {
   // Extract AutoCAD SHX Text annotations (exported by AutoCAD DWG-to-PDF as PDF comments/annotations)
   try {
     const annots = await page.getAnnotations();
+    const isRot90 = page.rotate === 90 || page.rotate === 270;
     for (const a of annots || []) {
       const str = (a.contentsObj?.str || a.contents || '').trim();
       if (!str) continue;
       const rect = a.rect;
       if (!rect || rect.length < 4) continue;
-      const ax = rect[0];
+      const ax = (rect[0] + rect[2]) * 0.5;
       const ay = (rect[1] + rect[3]) * 0.5;
       const pos = toCadRaw(ax, ay);
-      const height = Math.max(6, Math.abs(rect[3] - rect[1]) * 0.72);
+      const rawH = isRot90 ? Math.abs(rect[2] - rect[0]) : Math.abs(rect[3] - rect[1]);
+      const height = Math.max(6, rawH * 0.72);
       const dup = rawEntities.some(
         (e) =>
           e.type === 'TEXT' &&
-          Math.hypot(e.x - pos.x, e.y - pos.y) < 12 &&
+          Math.hypot(e.x - pos.x, e.y - pos.y) < 10 &&
           e.text.toUpperCase() === str.toUpperCase()
       );
       if (dup) continue;

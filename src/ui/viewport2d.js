@@ -66,6 +66,8 @@ export class Viewport2D {
     this.panStart = { x: 0, y: 0, camX: 0, camY: 0 };
     this.marquee = null; // { startScreen, curScreen }
     this.preview = null; // transient tool preview geometry
+    this.visionTethers = []; // AI extraction verification tethers [{ id, pt, descPt, keyText, descText, status, confidence, needsReview }]
+    this.activeTetherId = null;
     this.dirty = true;
 
     this._bindEvents();
@@ -77,6 +79,26 @@ export class Viewport2D {
     this.doc = doc;
     this.refCanvas = refCanvas;
     if (fit) this.zoomExtents();
+    this.requestRender();
+  }
+
+  setVisionTethers(tethers = [], activeId = null) {
+    this.visionTethers = Array.isArray(tethers) ? tethers : [];
+    this.activeTetherId = activeId;
+    this.requestRender();
+  }
+
+  focusBounds(pt1, pt2 = null) {
+    if (!pt1) return;
+    const sf = this.doc?.scaleFactor || 1;
+    const p1 = { x: pt1.x * sf, y: pt1.y * sf };
+    const p2 = pt2 ? { x: pt2.x * sf, y: pt2.y * sf } : p1;
+    this.camX = (p1.x + p2.x) * 0.5;
+    this.camY = (p1.y + p2.y) * 0.5;
+    const spanX = Math.max(180 * sf, Math.abs(p2.x - p1.x) * 1.85);
+    const spanY = Math.max(130 * sf, Math.abs(p2.y - p1.y) * 1.85);
+    const targetZoom = Math.min((this.width * 0.72) / spanX, (this.height * 0.72) / spanY);
+    this.zoom = Math.max(0.25, Math.min(4.5, targetZoom));
     this.requestRender();
   }
 
@@ -584,6 +606,11 @@ export class Viewport2D {
       this._drawPins(ctx, isLight);
     }
 
+    // Live AI Vision verification tethers
+    if (this.visionTethers?.length) {
+      this._drawVisionTethers(ctx, isLight);
+    }
+
     // Small architectural origin tri-axis marker
     this._drawOrigin(ctx, isLight);
   }
@@ -1068,5 +1095,81 @@ export class Viewport2D {
     ctx.fillStyle = '#D9A05B';
     ctx.fillText(snap.kind, sp.x + 9, sp.y - 7);
     ctx.restore();
+  }
+
+  _drawVisionTethers(ctx, isLight) {
+    const sf = this.doc?.scaleFactor || 1;
+    const hasActive = !!this.activeTetherId;
+    // Draw non-active first, active on top
+    const ordered = hasActive
+      ? [
+          ...this.visionTethers.filter((t) => t.id !== this.activeTetherId),
+          ...this.visionTethers.filter((t) => t.id === this.activeTetherId),
+        ]
+      : this.visionTethers;
+
+    for (const t of ordered) {
+      if (!t?.pt) continue;
+      const isAct = hasActive && t.id === this.activeTetherId;
+      const p1 = this.worldToScreen(t.pt.x * sf, t.pt.y * sf);
+      const p2 = t.descPt ? this.worldToScreen(t.descPt.x * sf, t.descPt.y * sf) : p1;
+      const missing = !t.descText || t.descText === '—';
+      const color = missing
+        ? '#F87171'
+        : t.status === 'verified' || (!t.needsReview && (t.confidence || 0) >= 92)
+        ? '#34D399'
+        : '#F59E0B';
+
+      ctx.save();
+      ctx.globalAlpha = hasActive && !isAct ? 0.22 : isAct ? 1.0 : 0.68;
+
+      // Tether line from terminal -> description
+      if (Math.hypot(p2.x - p1.x, p2.y - p1.y) > 4) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = isAct ? 2.4 : 1.1;
+        ctx.setLineDash(isAct ? [] : [4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        const mx = (p1.x + p2.x) * 0.5;
+        const my = (p1.y + p2.y) * 0.5 - Math.min(28, Math.hypot(p2.x - p1.x, p2.y - p1.y) * 0.14);
+        ctx.quadraticCurveTo(mx, my, p2.x, p2.y);
+        ctx.stroke();
+
+        // Target endpoint diamond
+        ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(p2.x, p2.y, isAct ? 5.5 : 3.2, 0, TAU);
+        ctx.fill();
+      }
+
+      // Terminal pin halo
+      ctx.setLineDash([]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = isAct ? 2.5 : 1.3;
+      ctx.beginPath();
+      ctx.arc(p1.x, p1.y, isAct ? 9 : 5, 0, TAU);
+      ctx.stroke();
+
+      if (isAct) {
+        const lbl = `${t.keyText} → ${missing ? 'UNASSIGNED' : t.descText.slice(0, 38)}`;
+        ctx.font = '600 10.5px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(lbl).width;
+        const bx = Math.max(8, Math.min(this.width - tw - 22, p1.x - tw * 0.5 - 7));
+        const by = Math.max(8, p1.y - 30);
+        this._roundRectPath(ctx, bx, by, tw + 14, 20, 6);
+        ctx.fillStyle = isLight ? 'rgba(255,255,255,0.96)' : 'rgba(14,16,20,0.94)';
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, bx + 7, by + 10);
+      }
+
+      ctx.restore();
+    }
   }
 }

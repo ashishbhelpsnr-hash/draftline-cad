@@ -26,6 +26,7 @@ import {
   autoClassifyLayersWithAI,
   interpretNaturalCommand,
   askAcrossAllPages,
+  runTerminationAudit,
 } from './core/aiEngine.js';
 import {
   loadVisionModels,
@@ -1009,6 +1010,7 @@ function handlePointerDown(rawWorld, screenPt, ev) {
         trainVisionModel(
           model,
           {
+            sheetNum: state.doc?.activePage || 1,
             keyText: kEnt.text,
             descText: dEnt ? dEnt.text : '',
             layer: kEnt.layer || '0',
@@ -1016,6 +1018,7 @@ function handlePointerDown(rawWorld, screenPt, ev) {
             dx: dEnt ? (dEnt.x ?? 0) - (kEnt.x ?? 0) : 0,
             dy: dEnt ? (dEnt.y ?? 0) - (kEnt.y ?? 0) : 0,
             pt: { x: kEnt.x ?? 0, y: kEnt.y ?? 0 },
+            descPt: dEnt ? { x: dEnt.x ?? 0, y: dEnt.y ?? 0 } : null,
           },
           true,
           state.doc
@@ -1028,7 +1031,7 @@ function handlePointerDown(rawWorld, screenPt, ev) {
       }
     };
 
-    if (nearest && bestD <= 140) {
+    if (nearest && bestD <= 85) {
       handlePicked(nearest);
     } else if (state.refCanvas) {
       const stepLabel = !state.visionPick?.keyEnt ? 'terminal number' : 'signal description';
@@ -2016,9 +2019,13 @@ async function loadPdfSheet(pageNum) {
     state.history.clear();
 
     vp2d.selectedIds.clear();
+    vp2d.setVisionTethers([]);
     vp2d.setDocument(state.doc, state.refCanvas, true);
     if (state.viewMode === '3d') vp3d.loadDocument(state.doc, true);
     refreshAll();
+    if (document.querySelector('#ai-studio-drawer #vt-results')) {
+      openVisionTrainer();
+    }
   } catch (err) {
     console.error(`Failed to load sheet ${target}:`, err);
     toast(`Failed to load sheet P${target}: ${err.message}`, 'warn');
@@ -2231,9 +2238,12 @@ function openVisionTrainer() {
   const cacheKey = `${state.activePageId || 'none'}:${sheetNum}`;
 
   openVisionTrainerModal(state.doc, model, {
+    onViewportResize: () => vp2d.resize(),
+    onDrawerClose: () => vp2d.setVisionTethers([]),
+    onTethersChange: (rows, activeId) => vp2d.setVisionTethers(rows, activeId),
     hasRefCanvas: () => !!state.refCanvas,
     getOcrWords: () => state.ocrCache[cacheKey] || [],
-    onTeachEmpty: () => toast('Select a Terminal/Key from the dropdown first, or click Pick Example on Drawing', 'warn'),
+    onTeachEmpty: () => toast('Select a Terminal/Key from the dropdown first, or click Pick on Drawing', 'warn'),
     getDetectedPrefix: () => detectSheetTbPrefix(state.doc, state.ocrCache[cacheKey] || []),
     onSetPrefix: (prefix) => {
       model.sheetPrefixes = model.sheetPrefixes || {};
@@ -2253,30 +2263,18 @@ function openVisionTrainer() {
       state.apiVisionCache[cacheKey] = items;
       toast(`Vision AI extracted ${items.length} terminals on P${sheetNum}`, 'ok');
     },
-    onScanSheetOcr: async () => {
+    onScanSheetOcr: async (opts = {}) => {
       if (!state.refCanvas) throw new Error('Open a PDF sheet first');
-      const words = await runSheetOcr(state.refCanvas, state.doc.pageWidth, state.doc.pageHeight);
+      const words = await runSheetOcr(state.refCanvas, state.doc.pageWidth, state.doc.pageHeight, opts);
       state.ocrCache[cacheKey] = words;
       toast(`Offline OCR read ${words.length} labels on P${sheetNum}`, 'ok');
     },
-    onScanAllSheets: async (onProgress) => {
-      if (!state.pdfDoc) return;
-      const total = state.doc.pageCount || state.pdfDoc.numPages || 1;
-      for (let p = 1; p <= total; p++) {
-        if (state.closedPdfSheets?.has(p)) continue;
-        const pKey = `${state.activePageId || 'none'}:${p}`;
-        if (state.ocrCache[pKey]?.length) continue;
-        onProgress(`Scanning sheet ${p} / ${total} with offline OCR…`);
-        const page = await state.pdfDoc.getPage(p);
-        const vp = page.getViewport({ scale: 2.0 });
-        const off = document.createElement('canvas');
-        off.width = Math.round(vp.width);
-        off.height = Math.round(vp.height);
-        await page.render({ canvasContext: off.getContext('2d'), viewport: vp }).promise;
-        const baseVp = page.getViewport({ scale: 1.0 });
-        state.ocrCache[pKey] = await runSheetOcr(off, baseVp.width, baseVp.height);
-      }
-      toast(`Completed offline OCR scan across ${total} sheets`, 'ok');
+    onAuditAll: async () => {
+      const pageDocs = await collectAllPageDocs();
+      return runTerminationAudit(pageDocs, (d, entry) => {
+        const key = `${entry?.tabId || state.activePageId || 'none'}:${entry?.sheetNum || 1}`;
+        return findMatchesWithVisionModel(model, d, state.ocrCache[key] || [], entry?.sheetNum || 1);
+      });
     },
     onPickOnCanvas: () => {
       if (!state.activePageId) {
@@ -2285,8 +2283,8 @@ function openVisionTrainer() {
       }
       state.visionPick = { keyEnt: null };
       state.tool = 'vision_pick';
-      updatePrompt('<strong>AI VISION</strong> · Click an example label on the drawing (e.g. a terminal number)');
-      toast('Click an example label on the drawing', 'info');
+      updatePrompt('<strong>AI VISION</strong> · Click a Terminal on the live drawing beside this panel, then click its Description');
+      toast('Click an example Terminal on the drawing (panel stays open beside it)', 'info');
     },
     onTeachFromIds: (keyId, descId) => {
       const pool = [...(state.doc?.entities || []), ...(state.ocrCache[cacheKey] || [])];
@@ -2296,6 +2294,7 @@ function openVisionTrainer() {
       trainVisionModel(
         model,
         {
+          sheetNum,
           keyText: kEnt.text,
           descText: dEnt ? dEnt.text : '',
           layer: kEnt.layer,
@@ -2303,6 +2302,7 @@ function openVisionTrainer() {
           dx: dEnt ? (dEnt.x ?? 0) - (kEnt.x ?? 0) : 0,
           dy: dEnt ? (dEnt.y ?? 0) - (kEnt.y ?? 0) : 0,
           pt: { x: kEnt.x ?? 0, y: kEnt.y ?? 0 },
+          descPt: dEnt ? { x: dEnt.x ?? 0, y: dEnt.y ?? 0 } : null,
         },
         true,
         state.doc
@@ -2316,25 +2316,38 @@ function openVisionTrainer() {
     },
     onEditItem: (item, newKey, newDesc) => {
       model.corrections = model.corrections || {};
-      model.corrections[item.keyText] = { keyText: newKey, descText: newDesc };
+      model.corrections[`${sheetNum}:${item.keyText}`] = { keyText: newKey, descText: newDesc };
       const ocrWords = state.ocrCache[cacheKey] || [];
       const loc = newDesc && item.pt ? findDescriptionLocation(newDesc, item.pt, state.doc, ocrWords) : null;
       const dx = loc ? loc.dx : item.dx;
       const dy = loc ? loc.dy : item.dy;
-      trainVisionModel(model, { ...item, keyText: newKey, descText: newDesc, dx, dy }, true, state.doc);
+      trainVisionModel(
+        model,
+        {
+          ...item,
+          sheetNum,
+          keyText: newKey,
+          descText: newDesc,
+          dx,
+          dy,
+          descPt: loc ? { x: loc.x, y: loc.y } : item.descPt,
+        },
+        true,
+        state.doc
+      );
       saveVisionModels(state.visionModels);
       if (loc) {
-        toast(`Learned offset (${Math.round(dx)}, ${Math.round(dy)}) from "${newDesc}" — updating remaining descriptions`, 'ok');
+        toast(`Learned (${Math.round(dx)}, ${Math.round(dy)}) from "${newDesc}" — updating P${sheetNum}`, 'ok');
       } else {
-        toast(`Saved "${newKey}" (run Scan Sheet OCR or Pick Example if descriptions aren't detected yet)`, 'info');
+        toast(`Saved "${newKey}" — AI updated`, 'info');
       }
     },
     onFeedback: (item, isPositive) => {
-      trainVisionModel(model, item, isPositive, state.doc);
+      trainVisionModel(model, { ...item, sheetNum }, isPositive, state.doc);
       saveVisionModels(state.visionModels);
       toast(
         isPositive
-          ? `✓ Reinforced "${item.keyText}" — AI model v${model.version} updated`
+          ? `✓ Verified "${item.keyText}" — AI model v${model.version} updated`
           : `✕ Rejected "${item.keyText}" — AI model v${model.version} re-trained`,
         isPositive ? 'ok' : 'info'
       );
@@ -2344,8 +2357,7 @@ function openVisionTrainer() {
       if (item.descId) ids.push(item.descId);
       state.selectedIds = new Set(ids);
       vp2d.selectedIds = new Set(ids);
-      vp2d.requestRender();
-      toast(`Highlighted ${item.keyText} → ${item.descText}`, 'info');
+      vp2d.focusBounds(item.pt, item.descPt);
     },
     onReset: () => {
       state.visionModels[0] = createDefaultVisionModel(model.name);
@@ -2354,16 +2366,28 @@ function openVisionTrainer() {
       delete state.apiVisionCache[cacheKey];
       toast('Reset local AI Vision model', 'info');
     },
-    onExport: (results) => {
+    onExport: (results, mode = 'all') => {
       if (!results?.length) return toast('No matches to export yet', 'warn');
-      const rows = ['Terminal,Description,Sheet,Status,Confidence'];
+      const rows = ['Sheet,TerminalBlock,Terminal,Description,Status,ExtractionBasis,Confidence,VerificationStatus'];
       for (const r of results) {
         const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-        rows.push([esc(r.keyText), esc(r.descText), `P${r.sheetNum || sheetNum}`, r.statusTag || 'ACTIVE', `${r.confidence}%`].join(','));
+        const verStatus = r.needsReview || !r.descText || r.descText === '—' ? 'REVIEW_REQUIRED' : 'VERIFIED';
+        rows.push(
+          [
+            `P${r.sheetNum || sheetNum}`,
+            esc(r.prefixUsed || ''),
+            esc(r.keyText),
+            esc(r.descText),
+            r.statusTag || 'ACTIVE',
+            esc(r.basis || 'AI'),
+            `${r.confidence}%`,
+            verStatus,
+          ].join(',')
+        );
       }
       const slug = (state.doc.title || 'terminals').replace(/[^a-zA-Z0-9_\-]+/g, '_').toLowerCase();
-      downloadBlob(rows.join('\n'), `${slug}_p${sheetNum}_terminals.csv`, 'text/csv;charset=utf-8');
-      toast(`Exported ${results.length} terminals to CSV`, 'ok');
+      downloadBlob(rows.join('\n'), `${slug}_p${sheetNum}_${mode}_schedule.csv`, 'text/csv;charset=utf-8');
+      toast(`Exported ${results.length} termination rows (${mode})`, 'ok');
     },
   });
 }
@@ -2422,9 +2446,10 @@ async function collectAllPageDocs() {
 function openAiCopilot() {
   const report = analyzeDrawingWithAI(state.doc);
   openAiAssistantModal(report, {
+    onViewportResize: () => vp2d.resize(),
+    onDrawerClose: () => vp2d.setVisionTethers([]),
     onTryCommand: (q) => {
-      // Only treat as a direct command if it doesn't look like a multi-page data question
-      const isDataQuestion = /\b(find|where|which|what|list|all|across|pages|sheets|rooms|terminals|circles|holes|count|how many|summarize|search)\b/i.test(q);
+      const isDataQuestion = /\b(find|where|which|what|list|all|across|pages|sheets|rooms|terminals|circles|holes|count|how many|summarize|search|audit|spare|pump|compressor|level)\b/i.test(q);
       if (isDataQuestion) return false;
       const match = interpretNaturalCommand(q);
       if (!match) return false;
@@ -2451,16 +2476,34 @@ function openAiCopilot() {
       if (item.entityId) {
         state.selectedIds = new Set([item.entityId]);
         vp2d.selectedIds = new Set([item.entityId]);
+      }
+      if (item.pt) {
+        vp2d.setVisionTethers(
+          [
+            {
+              id: item.entityId || 'qa_focus',
+              pt: item.pt,
+              descPt: item.descPt || item.pt,
+              keyText: item.primary,
+              descText: item.secondary,
+              status: 'verified',
+              confidence: 98,
+            },
+          ],
+          item.entityId || 'qa_focus'
+        );
+        vp2d.focusBounds(item.pt, item.descPt || item.pt);
+      } else {
         vp2d.requestRender();
       }
-      toast(`Jumped to ${item.pageLabel}: ${item.primary}`, 'ok');
+      toast(`Focused ${item.pageLabel}: ${item.primary}`, 'ok');
     },
     onExportQa: (matches) => {
       if (!matches?.length) return toast('No Q&A results to export yet', 'warn');
-      const rows = ['Page,Item,Details,Layer'];
+      const rows = ['Page,Item,Details,Badge,Layer'];
       for (const m of matches) {
         const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-        rows.push([esc(m.pageLabel), esc(m.primary), esc(m.secondary), esc(m.layer)].join(','));
+        rows.push([esc(m.pageLabel), esc(m.primary), esc(m.secondary), esc(m.badge || ''), esc(m.layer)].join(','));
       }
       downloadBlob(rows.join('\n'), 'vektrym_ai_search_results.csv', 'text/csv;charset=utf-8');
       toast(`Exported ${matches.length} results to CSV`, 'ok');

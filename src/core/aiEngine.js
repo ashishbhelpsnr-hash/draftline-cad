@@ -173,6 +173,12 @@ const STOP_WORDS = new Set([
   'associated', 'their', 'please', 'can', 'you', 'i', 'want', 'need', 'data', 'info',
 ]);
 
+const TERMINAL_NOISE_WORDS = new Set([
+  'terminal', 'terminals', 'pin', 'pins', 'wire', 'wires', 'tag', 'tags',
+  'signal', 'signals', 'description', 'descriptions', 'schedule', 'termination',
+  'terminations', 'block', 'blocks', 'audit', 'verify', 'check', 'conflict', 'conflicts',
+]);
+
 function extractQueryTerms(raw) {
   return (raw || '')
     .toLowerCase()
@@ -194,7 +200,6 @@ function findNearestCompanionText(target, allTexts) {
     const dy = cy - ty;
     const d = Math.hypot(dx, dy);
     if (d > 480) continue;
-    // Slight preference for text to the right or directly below
     const dirBonus = (dx > 0 && Math.abs(dy) < 24) || (dy > 0 && Math.abs(dx) < 24) ? 0.75 : 1.0;
     const score = d * dirBonus;
     if (score < bestScore) {
@@ -205,23 +210,132 @@ function findNearestCompanionText(target, allTexts) {
   return best ? best.text.trim() : '';
 }
 
+function normalizeDescForCompare(str) {
+  return (str || '')
+    .toUpperCase()
+    .replace(/\bCMD\b/g, '')
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Cross-sheet safety audit comparing extracted terminals across schematic and list-of-terminals sheets.
+ */
+export function runTerminationAudit(pageDocs, visionMatcher) {
+  const allRows = [];
+  const byKey = new Map();
+
+  for (const entry of pageDocs || []) {
+    if (!entry?.doc || !visionMatcher) continue;
+    const hits = visionMatcher(entry.doc, entry) || [];
+    for (const h of hits) {
+      const row = {
+        ...h,
+        tabId: entry.tabId,
+        sheetNum: entry.sheetNum,
+        pageLabel: entry.pageLabel,
+        auditStatus: 'OK',
+        auditNote: '',
+      };
+      allRows.push(row);
+      const normKey = (h.keyText || '').toUpperCase().replace(/\s+/g, '');
+      if (!byKey.has(normKey)) byKey.set(normKey, []);
+      byKey.get(normKey).push(row);
+    }
+  }
+
+  let conflictCount = 0;
+  let missingCount = 0;
+  let reviewCount = 0;
+  let verifiedCount = 0;
+  const conflicts = [];
+
+  for (const [k, list] of byKey) {
+    const distinctDescs = new Map();
+    for (const r of list) {
+      if (!r.descText || r.descText === '—') continue;
+      const normD = normalizeDescForCompare(r.descText);
+      if (normD) distinctDescs.set(normD, r.descText);
+    }
+    const hasConflict = distinctDescs.size > 1;
+    if (hasConflict) {
+      conflictCount++;
+      conflicts.push({ keyText: k, variants: list });
+    }
+    for (const r of list) {
+      if (!r.descText || r.descText === '—') {
+        r.auditStatus = 'MISSING_DESC';
+        r.auditNote = 'No description detected';
+        missingCount++;
+      } else if (hasConflict) {
+        r.auditStatus = 'CONFLICT';
+        r.auditNote = `Differs across sheets (${[...distinctDescs.values()].join(' vs ')})`;
+      } else if (r.needsReview) {
+        r.auditStatus = 'REVIEW_REQUIRED';
+        r.auditNote = `Basis: ${r.basis || 'AI'} (${r.confidence}%)`;
+        reviewCount++;
+      } else {
+        r.auditStatus = 'VERIFIED_OK';
+        verifiedCount++;
+      }
+    }
+  }
+
+  return {
+    total: allRows.length,
+    verifiedCount,
+    reviewCount,
+    conflictCount,
+    missingCount,
+    conflicts,
+    rows: allRows,
+  };
+}
+
 /**
  * Sift through all sheets/pages and answer a plain-English question with structured data.
- * @param {string} question
- * @param {Array<{tabId:string, sheetNum:number, pageLabel:string, doc:object}>} pageDocs
- * @param {Function|null} visionMatcher optional (doc) => matches[]
  */
 export function askAcrossAllPages(question, pageDocs, visionMatcher = null) {
   const q = (question || '').trim();
   const ql = q.toLowerCase();
   const terms = extractQueryTerms(q);
+  const filterTerms = terms.filter((t) => !TERMINAL_NOISE_WORDS.has(t));
   const matches = [];
   const perPageCounts = new Map();
 
+  const wantsAudit = /\b(audit|conflict|conflicts|missing|unassigned|verify|mismatch)\b/.test(ql);
   const wantsRooms = /\b(room|rooms|zone|zones|area|areas|floor\s*plan|space|spaces)\b/.test(ql);
-  const wantsTerminals = /\b(terminal|terminals|tb\d*|wire|wires|tag|tags|pin|pins|breaker|relay)\b/.test(ql);
+  const wantsTerminals = /\b(terminal|terminals|tb\d*|x1\d|xe|wire|wires|tag|tags|pin|pins|breaker|relay|spare|pump|compressor|level|heater|fault)\b/.test(ql);
   const wantsCircles = /\b(circle|circles|hole|holes|bolt|bolts|arc|arcs)\b/.test(ql);
   const wantsSummary = /\b(summary|overview|how many|count|total|totals|everything|all text|all labels)\b/.test(ql);
+
+  // 0. Cross-Sheet Safety Audit query
+  if (wantsAudit && visionMatcher) {
+    const audit = runTerminationAudit(pageDocs, visionMatcher);
+    const flagged = audit.rows.filter((r) => r.auditStatus !== 'VERIFIED_OK');
+    const chosen = flagged.length ? flagged : audit.rows;
+    for (const r of chosen.slice(0, 250)) {
+      matches.push({
+        tabId: r.tabId,
+        sheetNum: r.sheetNum,
+        pageLabel: r.pageLabel,
+        primary: r.keyText,
+        secondary: r.auditNote ? `${r.descText} · ${r.auditNote}` : r.descText,
+        layer: r.layer,
+        entityId: r.id,
+        pt: r.pt,
+        descPt: r.descPt,
+        badge: r.auditStatus,
+      });
+      perPageCounts.set(r.pageLabel, (perPageCounts.get(r.pageLabel) || 0) + 1);
+    }
+    return {
+      answer: `Safety Audit across ${pageDocs.length} sheet(s): ${audit.total} terminals (${audit.verifiedCount} OK · ${audit.reviewCount} review · ${audit.missingCount} missing · ${audit.conflictCount} cross-sheet conflicts).`,
+      matches,
+      audit,
+      pageCount: pageDocs.length,
+    };
+  }
 
   for (const entry of pageDocs) {
     const doc = entry.doc;
@@ -230,18 +344,25 @@ export function askAcrossAllPages(question, pageDocs, visionMatcher = null) {
     const texts = ents.filter((e) => e.type === 'TEXT' && (e.text || '').trim());
     let pageHits = 0;
 
-    // 1. If Vision model is trained and user asks about terminals/trained items
+    // 1. Structured Terminal Search (filtered cleanly by specific keywords when provided!)
     if (wantsTerminals && visionMatcher) {
-      const vHits = visionMatcher(doc) || [];
+      const vHits = visionMatcher(doc, entry) || [];
       for (const vh of vHits) {
+        if (filterTerms.length > 0) {
+          const hay = `${vh.keyText} ${vh.descText} ${vh.statusTag || ''}`.toLowerCase();
+          const allMatch = filterTerms.every((ft) => hay.includes(ft));
+          if (!allMatch) continue;
+        }
         matches.push({
           tabId: entry.tabId,
           sheetNum: entry.sheetNum,
           pageLabel: entry.pageLabel,
           primary: vh.keyText,
-          secondary: vh.descText && vh.descText !== '—' ? vh.descText : `Layer ${vh.layer}`,
+          secondary: vh.descText && vh.descText !== '—' ? vh.descText : `Layer ${vh.layer} (Review Required)`,
           layer: vh.layer,
           entityId: vh.id,
+          pt: vh.pt,
+          descPt: vh.descPt,
           badge: `${vh.confidence}%`,
         });
         pageHits++;
@@ -297,7 +418,7 @@ export function askAcrossAllPages(question, pageDocs, visionMatcher = null) {
         const companion = findNearestCompanionText(te, texts);
         const compLow = companion.toLowerCase();
 
-        const matchedTerm = terms.some(
+        const matchedTerm = terms.every(
           (term) => txtLow.includes(term) || layerLow.includes(term) || compLow.includes(term)
         );
         if (matchedTerm) {
@@ -309,6 +430,7 @@ export function askAcrossAllPages(question, pageDocs, visionMatcher = null) {
             secondary: companion || `Layer ${te.layer || '0'}`,
             layer: te.layer || '0',
             entityId: te.id,
+            pt: { x: te.x ?? 0, y: te.y ?? 0 },
             badge: te.layer || '0',
           });
           pageHits++;
@@ -316,7 +438,7 @@ export function askAcrossAllPages(question, pageDocs, visionMatcher = null) {
       }
     }
 
-    // 5. General summary / fallback if asking "summarize" or "all labels"
+    // 5. General summary / fallback
     if ((wantsSummary || (terms.length === 0 && !wantsRooms && !wantsCircles && !wantsTerminals)) && pageHits === 0) {
       const report = analyzeDrawingWithAI(doc);
       matches.push({
@@ -335,12 +457,13 @@ export function askAcrossAllPages(question, pageDocs, visionMatcher = null) {
     if (pageHits > 0) perPageCounts.set(entry.pageLabel, pageHits);
   }
 
-  const pageBreakdown = [...perPageCounts.entries()].map(([lbl, cnt]) => `${lbl}: ${cnt}`).join(' · ');
+  const pageBreakdown = [...perPageCounts.entries()].slice(0, 8).map(([lbl, cnt]) => `${lbl}: ${cnt}`).join(' · ');
   const answer =
     matches.length === 0
-      ? `Searched ${pageDocs.length} page${pageDocs.length === 1 ? '' : 's'} — no matching data found for "${q}". Try keywords from your drawing, "rooms", "circles", or train AI Vision on a sample first.`
-      : `Sifted through ${pageDocs.length} page${pageDocs.length === 1 ? '' : 's'} and found ${matches.length} relevant item${matches.length === 1 ? '' : 's'}${pageBreakdown ? ` (${pageBreakdown})` : ''}.`;
+      ? `Searched ${pageDocs.length} page${pageDocs.length === 1 ? '' : 's'} — no matching data found for "${q}". Try keywords from your drawing, "audit", "spare", or train AI Vision on an example first.`
+      : `Sifted through ${pageDocs.length} page${pageDocs.length === 1 ? '' : 's'} and found ${matches.length} matching item${matches.length === 1 ? '' : 's'}${pageBreakdown ? ` (${pageBreakdown})` : ''}.`;
 
   return { answer, matches, pageCount: pageDocs.length };
 }
+
 
