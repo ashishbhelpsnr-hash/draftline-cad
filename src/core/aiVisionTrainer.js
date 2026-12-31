@@ -240,9 +240,11 @@ export function trainVisionModel(model, example, isPositive, doc) {
   const dy = Number(example.dy) || 0;
   const hasBox = example.hasBox ?? (example.pt ? hasNearbyBoxOrCircle(doc, example.pt) : false);
 
+  const sheetNum = example.sheetNum || doc?.activePage || 1;
   if (isPositive) {
-    const existing = model.positives.find((p) => p.keyText === keyText);
+    const existing = model.positives.find((p) => p.keyText === keyText && (p.sheetNum || 1) === sheetNum);
     const entry = {
+      sheetNum,
       keyText,
       descText: (example.descText || '').trim(),
       sig,
@@ -322,9 +324,16 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
       t.x <= ax + 240
   );
   lineTokens.sort((a, b) => a.x - b.x);
+  // Keep only the contiguous word cluster containing anchor (split if horizontal gap > 65pt)
+  const aIdx = Math.max(0, lineTokens.findIndex((t) => t.id === anchor.id));
+  let start = aIdx;
+  while (start > 0 && lineTokens[start].x - lineTokens[start - 1].x <= 80) start--;
+  let end = aIdx;
+  while (end < lineTokens.length - 1 && lineTokens[end + 1].x - lineTokens[end].x <= 80) end++;
+  const clusterLine = lineTokens.slice(start, end + 1);
 
   const lines = [];
-  const lineStr = lineTokens.map((t) => t.text).join(' ');
+  const lineStr = clusterLine.map((t) => t.text).join(' ');
   // Check if anchor is line 2 (e.g. "OFF/ON CMD", "FAULTS") with a tightly-paired header line 6-14pt directly above
   const above =
     lineStr.length <= 18
@@ -342,16 +351,16 @@ function buildPhraseNear(anchor, allTokens, excludeIds) {
     lines.push(above);
   }
 
-  lines.push(lineTokens);
+  lines.push(clusterLine);
 
   // Check at most 1 wrapped continuation line directly below (decreasing Y in CAD coords)
   const below = allTokens.filter(
     (t) =>
       !excludeIds.has(t.id) &&
       ay - t.y > 5 &&
-      ay - t.y <= 16 &&
-      t.x >= ax - 40 &&
-      t.x <= ax + 240
+      ay - t.y <= 19 &&
+      t.x >= ax - 35 &&
+      t.x <= ax + 85
   );
   if (below.length) {
     below.sort((a, b) => a.x - b.x);
@@ -495,10 +504,18 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
   const posLayers = new Set(posList.map((p) => p.layer));
   const w = model?.weights || createDefaultVisionModel().weights;
 
-  // Learned spatial offset (dx, dy) from terminal -> description
-  const offsetPos = posList.filter((p) => p.descText && (Math.abs(p.dx) > 1 || Math.abs(p.dy) > 1));
+  // Learned spatial offset (dx, dy) from terminal -> description (strictly per-sheet so layouts never cross-pollute)
+  const offsetPos = posList.filter(
+    (p) => (p.sheetNum || 1) === sheetNum && p.descText && (Math.abs(p.dx) > 1 || Math.abs(p.dy) > 1)
+  );
   const avgDx = offsetPos.length ? offsetPos.reduce((a, p) => a + p.dx, 0) / offsetPos.length : null;
   const avgDy = offsetPos.length ? offsetPos.reduce((a, p) => a + p.dy, 0) / offsetPos.length : null;
+  const isVerticalOffset = avgDy != null && Math.abs(avgDy) > 40;
+
+  // Detect whether this sheet is a Terminal List (vertical columns of terminals) or a Schematic (horizontal row of terminals)
+  const isTerminalListSheet = allTokens.some((t) =>
+    /^(LIST OF TERMINALS|EXTERNAL|PARTICULARS|SHT\.?REF\.?|TERMINAL)$/i.test(t.text.trim())
+  );
 
   const terminalTokens = [];
   const terminalIds = new Set();
@@ -614,16 +631,28 @@ export function findMatchesWithVisionModel(model, doc, ocrWords = [], sheetNum =
       const cdy = c.y - tok.y;
       const d = Math.hypot(cdx, cdy);
       if (avgDx != null && avgDy != null) {
-        if (Math.abs(cdy - avgDy) > 18 || Math.abs(cdx - avgDx) > 135) continue;
-      } else {
+        if (isVerticalOffset) {
+          if (Math.abs(cdy - avgDy) > 65 || Math.abs(cdx - avgDx) > 105) continue;
+        } else {
+          if (Math.abs(cdy - avgDy) > 18 || Math.abs(cdx - avgDx) > 140) continue;
+        }
+      } else if (isTerminalListSheet) {
         if (Math.abs(cdy) > 18 || cdx < -150 || d > 520) continue;
+      } else {
+        // Schematic sheet: match either same-row label OR vertical column header above/below
+        const sameRow = Math.abs(cdy) <= 18 && cdx >= -150 && d <= 280;
+        const sameCol = Math.abs(cdx) <= 95 && Math.abs(cdy) >= 20 && Math.abs(cdy) <= 320;
+        if (!sameRow && !sameCol) continue;
       }
-      const isDescWord = /[A-Za-z]{3,}/.test(c.text) && !/^(FC|TB|K|R|S|X)-?\d+$/i.test(c.text.trim());
-      const wordPenalty = isDescWord ? 0 : 500;
+      const txt = c.text.trim();
+      const isCodeTag = /^(FC|TB|KO|CH|K|R|S|X|M)\b[-.\d]*$/i.test(txt) || /^TBREL/i.test(txt);
+      const isDescWord = /[A-Za-z]{4,}/.test(txt) && !isCodeTag;
+      const wordPenalty = isDescWord ? 0 : 600;
+      const dirPenalty = !isTerminalListSheet && avgDx == null && cdy < 0 ? 320 : 0; // prefer header above on schematics
       const err =
         avgDx != null && avgDy != null
           ? Math.hypot(cdx - avgDx, cdy - avgDy) * 0.95 + d * 0.05 + wordPenalty
-          : d + wordPenalty;
+          : d + wordPenalty + dirPenalty;
       if (err < bestErr) {
         bestErr = err;
         bestDescTok = c;
